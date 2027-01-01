@@ -5,10 +5,9 @@ const ui = require("@opencode/ui");
 //
 // The window half only renders and collects clicks. Tool detection, verified
 // downloads and scans are performed by ../scripts/workspace-security.mjs, which
-// wraps three pinned single-binary scanners:
+// wraps two pinned single-binary scanners:
 //   foxguard      code (SAST), offline
 //   gitleaks      secrets, offline and always redacted
-//   osv-scanner   dependency advisories, online lookup of package names/versions
 //
 // Nothing is downloaded during a scan, nothing is installed without an explicit
 // confirmation, and no scan starts when the panel opens.
@@ -27,17 +26,17 @@ try {
 // environment block limit.
 const HELPER_WRITE_BOOTSTRAP = "const fs=require('fs'),p=require('path'),z=require('zlib');const f=process.argv[1];fs.mkdirSync(p.dirname(f),{recursive:true});fs.writeFileSync(f,z.gunzipSync(Buffer.from(process.argv[2]||'','base64')));";
 const NODE_CANDIDATES = ["node", "C:\\Program Files\\nodejs\\node.exe"];
-const HELPER_DIR = "workspace-security-helper-0.1.0";
-const TOOL_IDS = ["foxguard", "gitleaks", "osv-scanner"];
+const HELPER_DIR = "workspace-security-helper-0.2.0";
+const TOOL_IDS = ["foxguard", "gitleaks"];
 const PAGE = 25;
 const SUGGESTION_PAGE = 10;
-const TABS = ["overview", "code", "secrets", "dependencies", "suggestions", "tools"];
-const TAB_CATEGORY = { code: "sast", secrets: "secret", dependencies: "dependency" };
-const CATEGORY_TAB = { sast: "code", secret: "secrets", dependency: "dependencies" };
-const CATEGORY_TOOL = { sast: "foxguard", secret: "gitleaks", dependency: "osv-scanner" };
+const TABS = ["overview", "code", "secrets", "suggestions", "tools"];
+const TAB_CATEGORY = { code: "sast", secrets: "secret" };
+const CATEGORY_TAB = { sast: "code", secret: "secrets" };
+const CATEGORY_TOOL = { sast: "foxguard", secret: "gitleaks" };
 
-const CATEGORY_TAG = { sast: "SAST", secret: "SECRET", dependency: "DEP" };
-const CATEGORY_RANK = { secret: 0, sast: 1, dependency: 2 };
+const CATEGORY_TAG = { sast: "SAST", secret: "SECRET" };
+const CATEGORY_RANK = { secret: 0, sast: 1 };
 const SEVERITIES = ["critical", "high", "medium", "low", "unknown"];
 const SEVERITY_LABEL = { critical: "Critical", high: "High", medium: "Medium", low: "Low", unknown: "Unrated" };
 const SEVERITY_WORD = { critical: "critical", high: "high", medium: "medium", low: "low", unknown: "unrated" };
@@ -47,7 +46,6 @@ const SEVERITY_COLOR = { critical: "status-danger", high: "status-danger", mediu
 const TOOL_BLURB = {
   foxguard: "Static analysis for injection, unsafe API use and risky patterns in source files. Runs offline and only reads the workspace.",
   gitleaks: "Finds exposed credentials in the working tree. Matches are redacted by the scanner and stripped again before results reach this panel.",
-  "osv-scanner": "Checks lockfiles against known vulnerability advisories. Sends package names and versions to api.osv.dev, never source code.",
 };
 
 module.exports = plugin.defineWindow((ctx) => {
@@ -236,7 +234,7 @@ module.exports = plugin.defineWindow((ctx) => {
   let statusRequest = 0;
   let scanRequest = 0;
 
-  function freshState(root, scope) {
+  function freshState(root) {
     return {
       root: root || "",
       checking: false,
@@ -246,7 +244,6 @@ module.exports = plugin.defineWindow((ctx) => {
       scan: null,
       scanning: false,
       scanError: "",
-      scope: scope === "full" ? "full" : "local",
       tab: "overview",
       severity: "all",
       expanded: {},
@@ -260,7 +257,7 @@ module.exports = plugin.defineWindow((ctx) => {
     };
   }
 
-  let state = freshState("", "local");
+  let state = freshState("");
 
   function panelVersion() {
     return [
@@ -274,7 +271,6 @@ module.exports = plugin.defineWindow((ctx) => {
       state.scan ? state.scan.scanId : "noscan",
       state.scanning ? "s" : "",
       state.scanError ? "se" : "",
-      state.scope,
       state.tab,
       state.severity,
       state.limit,
@@ -297,12 +293,11 @@ module.exports = plugin.defineWindow((ctx) => {
     if (found) return found.name;
     if (id === "foxguard") return "Foxguard";
     if (id === "gitleaks") return "Gitleaks";
-    if (id === "osv-scanner") return "OSV-Scanner";
     return String(id || "");
   }
 
-  function neededFor(scope) {
-    return scope === "full" ? TOOL_IDS.slice() : ["foxguard", "gitleaks"];
+  function neededFor() {
+    return TOOL_IDS.slice();
   }
 
   function installableTools() {
@@ -345,14 +340,6 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   // ---------- actions ----------
-  function setScope(value) {
-    if (state.scanning || state.installing) return;
-    const scope = value === "full" ? "full" : "local";
-    if (scope === state.scope) return;
-    state = { ...state, scope, scanError: "" };
-    changed.Fire();
-  }
-
   function switchTab(value) {
     const tab = TABS.includes(value) ? value : "overview";
     if (tab === state.tab) return;
@@ -412,13 +399,11 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     if (state.scanning || state.installing) return;
     const request = ++scanRequest;
-    const scope = state.scope === "full" ? "full" : "local";
-    const timeout = scope === "full" ? 600 : 360;
     state = { ...state, root, scanning: true, scanError: "", installNote: "" };
     changed.Fire();
     task.spawn(async () => {
       try {
-        const { data } = await runCli(withDataDir(["scan", "--workspace", root, "--scope", scope]), timeout);
+        const { data } = await runCli(withDataDir(["scan", "--workspace", root]), 360);
         if (request !== scanRequest || !sameRoot(state.root, root)) return;
         if (!data || !data.ok) throw new Error((data && data.error) || "The scan helper returned no result.");
         if (!data.summary || !Array.isArray(data.findings)) throw new Error("The scan helper returned an unexpected result.");
@@ -630,11 +615,6 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function locationText(f) {
-    if (f.category === "dependency" && f.package) {
-      const p = f.package;
-      const arrow = p.fixedVersion ? " → " + p.fixedVersion : " → no fixed version";
-      return (p.name || "?") + "@" + (p.version || "?") + arrow + (f.path ? "  ·  " + f.path : "");
-    }
     if (!f.path) return f.ruleId || "";
     return f.path + (f.line ? ":" + f.line + (f.column ? ":" + f.column : "") : "");
   }
@@ -657,47 +637,22 @@ module.exports = plugin.defineWindow((ctx) => {
           count: 0,
           findings: [],
           locations: [],
-          advisories: [],
-          fixedVersion: seed.fixedVersion || "",
-          packageName: seed.packageName || "",
-          packageVersion: seed.packageVersion || "",
         };
         groups.set(key, g);
       }
       g.count += 1;
       if (f.id && !g.findings.includes(f.id)) g.findings.push(f.id);
       if (location && !g.locations.includes(location)) g.locations.push(location);
-      if (seed.advisory && !g.advisories.includes(seed.advisory)) g.advisories.push(seed.advisory);
       if (rankSeverity(f.severity) < rankSeverity(g.severity)) g.severity = f.severity;
     };
     for (const f of Array.isArray(findings) ? findings : []) {
       if (!f || typeof f !== "object") continue;
-      if (f.category === "dependency") {
-        const p = f.package || {};
-        const fixed = p.fixedVersion || "";
-        const name = p.name || f.ruleId || "package";
-        const version = p.version || "?";
-        const manifest = p.manifest || f.path || "";
-        const key = ["dependency", manifest, p.ecosystem || "", name, version, fixed].join("|");
-        add(key, {
-          title: fixed
-            ? "Upgrade " + name + " " + version + " to " + fixed + " or later"
-            : "Review " + name + " " + version + " (no fixed version listed)",
-          action: f.remediation || (fixed
-            ? "Upgrade " + name + " to " + fixed + " or later, then refresh the lockfile."
-            : "No fixed version is listed in the advisory data. Review the advisory and consider replacing or isolating the package."),
-          advisory: f.ruleId || "",
-          fixedVersion: fixed,
-          packageName: name,
-          packageVersion: version,
-        }, f, manifest);
-      } else if (f.category === "secret") {
+      if (f.category === "secret") {
         const rule = f.ruleId || "secret";
         const key = ["secret", rule, f.remediation || ""].join("|");
         add(key, {
           title: f.title || "Rotate exposed credential (" + rule + ")",
           action: f.remediation || "Rotate or revoke the exposed credential, remove it from the codebase, and purge it from version history if it was committed.",
-          advisory: "",
         }, f, f.path ? f.path + (f.line ? ":" + f.line : "") : "");
       } else {
         const rule = f.ruleId || "";
@@ -705,7 +660,6 @@ module.exports = plugin.defineWindow((ctx) => {
         add(key, {
           title: f.title || rule || "Review code finding",
           action: f.remediation || "Review this code pattern and remove the risky construct.",
-          advisory: "",
         }, f, f.path ? f.path + (f.line ? ":" + f.line : "") : "");
       }
     }
@@ -796,8 +750,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
   // ---------- posture ----------
   function scanControls(root, tools) {
-    const scope = state.scope;
-    const needed = neededFor(scope);
+    const needed = neededFor();
     const known = Array.isArray(tools);
     const ready = new Set((known ? tools : []).filter(t => t.status === "ready").map(t => t.id));
     const missingNeeded = known ? needed.filter(id => !ready.has(id)).map(toolName) : [];
@@ -805,7 +758,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const busy = state.scanning || !!state.installing || !root || !known;
     let primary = "scan";
     let label = "Scan workspace";
-    let aria = "Run workspace security scan (" + (scope === "full" ? "full scope: code, secrets and dependencies" : "local scope: code and secrets") + ")";
+    let aria = "Run workspace security scan (code and secrets, offline)";
     if (known && !anyNeededReady) {
       label = "Set up tools";
       aria = "Open Tools to install scanners";
@@ -815,30 +768,13 @@ module.exports = plugin.defineWindow((ctx) => {
     }
 
     const rows = [
-      ui.segmented({
-        key: "scan-scope",
-        w: "full",
-        showLabels: true,
-        value: scope,
-        items: [
-          { id: "local", label: "Local · code + secrets" },
-          { id: "full", label: "Full · + dependencies" },
-        ],
-        onChange: ev => setScope(ev && ev.value),
-      }),
-      txt(
-        scope === "full"
-          ? "Full scope runs Foxguard, Gitleaks and OSV-Scanner. OSV-Scanner sends package names and versions to api.osv.dev; source code is not sent."
-          : "Local scope runs Foxguard (code) and Gitleaks (secrets) offline. Dependency advisories are not checked.",
-        { size: 11, color: "text-weak" }
-      ),
+      txt("Runs Foxguard (code) and Gitleaks (secrets) offline. Nothing leaves this machine.", { size: 11, color: "text-weak" }),
     ];
     if (known && missingNeeded.length) {
-      const scopeName = scope === "full" ? "Full scope" : "Local scope";
       const message = anyNeededReady
-        ? scopeName + " needs " + joinNames(needed.map(toolName)) +
-          ". Missing: " + missingNeeded.join(", ") + ". A scan still runs the ready scanners and is marked partial."
-        : scopeName + " needs " + joinNames(needed.map(toolName)) +
+        ? "A scan needs " + joinNames(needed.map(toolName)) +
+          ". Missing: " + missingNeeded.join(", ") + ". A scan still runs the ready scanner and is marked partial."
+        : "A scan needs " + joinNames(needed.map(toolName)) +
           ". Install pinned scanners from the Tools tab. Nothing is downloaded without your confirmation.";
       rows.push(ui.row({ w: "full", align: "center", gap: 8, wrap: true }, [
         ui.text(message, { size: 11, color: "status-warning", grow: 1, wrap: true }),
@@ -870,12 +806,7 @@ module.exports = plugin.defineWindow((ctx) => {
     ]));
     if (state.scanning) {
       rows.push(ui.progressBar({ key: "scan-progress", w: "full", indeterminate: true, tone: "accent", height: 4 }));
-      rows.push(txt(
-        scope === "full"
-          ? "Running Foxguard and Gitleaks, then querying OSV advisories…"
-          : "Running Foxguard and Gitleaks locally…",
-        { size: 11, color: "text-weak" }
-      ));
+      rows.push(txt("Running Foxguard and Gitleaks locally…", { size: 11, color: "text-weak" }));
     }
     return ui.col({ w: "full", gap: 8 }, rows.filter(Boolean));
   }
@@ -939,18 +870,16 @@ module.exports = plugin.defineWindow((ctx) => {
       const count = byCat[category] || 0;
       const worst = worstCategory(findings, category);
       const runInfo = run(CATEGORY_TOOL[category]);
-      const skipped = category === "dependency" && scan.scope !== "full";
       const ran = !!runInfo && runInfo.status === "ok";
-      const badgeText = skipped ? "Not checked" : !ran ? "Did not run" : worst ? SEVERITY_LABEL[worst] : "None";
-      const badgeTone = skipped || !ran ? "warning" : worst ? SEVERITY_TONE[worst] : "success";
+      const badgeText = !ran ? "Did not run" : worst ? SEVERITY_LABEL[worst] : "None";
+      const badgeTone = !ran ? "warning" : worst ? SEVERITY_TONE[worst] : "success";
       let detail;
-      if (skipped) detail = "Not checked in Local scope. Choose Full scope and scan again.";
-      else if (!ran) detail = (runInfo ? runInfo.name + " did not finish" : "Scanner did not run") + "; the scan is partial.";
+      if (!ran) detail = (runInfo ? runInfo.name + " did not finish" : "Scanner did not run") + "; the scan is partial.";
       else if (count === 0) detail = emptyDetail;
       else detail = count + " " + noun + (count === 1 ? "" : "s") + (worst ? " · highest " + SEVERITY_LABEL[worst] : "");
       return summaryTile(tab, title, {
-        count: skipped || !ran ? 0 : count,
-        text: skipped || !ran ? "—" : String(count),
+        count: !ran ? 0 : count,
+        text: !ran ? "—" : String(count),
         badgeText,
         badgeTone,
         detail,
@@ -959,7 +888,6 @@ module.exports = plugin.defineWindow((ctx) => {
     return ui.row({ key: "category-tiles", w: "full", wrap: true, gap: 8, align: "stretch" }, [
       tile("code", "sast", "Code", "finding", "No code findings."),
       tile("secrets", "secret", "Secrets", "finding", "No exposed credentials found."),
-      tile("dependencies", "dependency", "Dependencies", "advisory", "No dependency advisories found."),
       summaryTile("suggestions", "Suggestions", {
         count: suggestions.length,
         text: String(suggestions.length),
@@ -1020,7 +948,7 @@ module.exports = plugin.defineWindow((ctx) => {
       return [card([
         ui.text("Checking local scanners", { size: 13, weight: "semibold", color: "text-strong" }),
         ui.progressBar({ key: "status-progress", w: "full", indeterminate: true, tone: "accent", height: 4 }),
-        txt("Looking for Foxguard, Gitleaks and OSV-Scanner. Nothing is downloaded or scanned automatically.", { size: 11, color: "text-weak" }),
+        txt("Looking for Foxguard and Gitleaks. Nothing is downloaded or scanned automatically.", { size: 11, color: "text-weak" }),
       ], { key: "posture" })];
     }
 
@@ -1031,7 +959,7 @@ module.exports = plugin.defineWindow((ctx) => {
             ui.text("Scan workspace", { size: 13, weight: "semibold", color: "text-strong", grow: 1 }),
             state.scanError ? badge("Scan failed", "danger") : badge("No scan yet", "neutral"),
           ]),
-          txt("Choose a scope and run a scan. Nothing runs until you press Scan workspace.", { size: 11, color: "text-weak" }),
+          txt("Run a scan to check code and secrets. Nothing runs until you press Scan workspace.", { size: 11, color: "text-weak" }),
           state.scanError ? txt(state.scanError, { color: "status-danger" }) : null,
           scanControls(root, tools),
         ], { key: "posture" }),
@@ -1052,7 +980,6 @@ module.exports = plugin.defineWindow((ctx) => {
       ? badge(posture.label || "Scanned", posture.status === "clean" ? "success" : posture.status === "action" ? "danger" : "warning")
       : badge("Incomplete scan", "warning");
     const scoreText = complete && posture.score != null ? String(posture.score) : "—";
-    const scopeBadge = scan.scope === "full" ? badge("Full scope", "accent") : badge("Code + secrets", "neutral");
 
     const rows = [
       ui.row({ w: "full", align: "center", gap: 12, wrap: true }, [
@@ -1072,7 +999,6 @@ module.exports = plugin.defineWindow((ctx) => {
           ui.row({ w: "full", align: "center", gap: 6, wrap: true }, [
             complete ? badge("Grade " + posture.grade, gradeTone) : null,
             stateBadge,
-            scopeBadge,
           ].filter(Boolean)),
           txt(
             complete
@@ -1108,9 +1034,6 @@ module.exports = plugin.defineWindow((ctx) => {
         { size: 11, color: "status-warning" }
       ));
     }
-    if (scan.scope !== "full") {
-      rows.push(txt("Code and secrets only. Dependency advisories were not checked in this scan.", { size: 11, color: "text-weak" }));
-    }
     rows.push(ui.divider({ w: "full", color: "border-weak" }));
     rows.push(scanControls(root, tools));
     const out = [card(rows, { key: "posture" })];
@@ -1145,12 +1068,7 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.col({ w: "full", align: "center", gap: 8, py: 14 }, [
           ui.progressBar({ key: "placeholder-progress", w: 180, indeterminate: true, tone: "accent" }),
           ui.text("Scanning workspace…", { size: 12, color: "text-weak" }),
-          ui.text(
-            state.scope === "full"
-              ? "Foxguard and Gitleaks run locally; OSV-Scanner checks dependencies online."
-              : "Foxguard and Gitleaks run locally. Nothing leaves this machine.",
-            { size: 11, color: "text-weaker", wrap: true }
-          ),
+          ui.text("Foxguard and Gitleaks run locally. Nothing leaves this machine.", { size: 11, color: "text-weaker", wrap: true }),
         ]),
       ], { key: "scanning-card" });
     }
@@ -1159,16 +1077,15 @@ module.exports = plugin.defineWindow((ctx) => {
         ui.text("How a scan works", { size: 13, weight: "semibold", color: "text-strong", grow: 1 }),
         badge("Nothing runs automatically", "neutral"),
       ]),
-      stepRow("1", "Scanners", "Foxguard (code), Gitleaks (secrets) and OSV-Scanner (dependencies) are pinned single binaries. Install them from the Tools tab only when you choose to."),
-      stepRow("2", "Scope", "Local checks code and secrets offline. Full adds dependency advisories and sends package names and versions to api.osv.dev."),
-      stepRow("3", "Results", "Findings are split into Code, Secrets and Dependencies tabs, with grouped suggestions in their own tab. Secrets are always redacted. Report-only."),
+      stepRow("1", "Scanners", "Foxguard (code) and Gitleaks (secrets) are pinned single binaries. Install them from the Tools tab only when you choose to."),
+      stepRow("2", "Coverage", "Both scanners run offline. Foxguard reads source files and Gitleaks scans the working tree for exposed credentials. Nothing leaves this machine."),
+      stepRow("3", "Results", "Findings are split into Code and Secrets tabs, with grouped suggestions in their own tab. Secrets are always redacted. Report-only."),
     ], { key: "how-it-works" });
   }
 
   function noScanTab(tab) {
     const title = tab === "suggestions" ? "Suggestions"
-      : tab === "code" ? "Code findings"
-        : tab === "secrets" ? "Secret findings" : "Dependency advisories";
+      : tab === "code" ? "Code findings" : "Secret findings";
     return card([
       ui.row({ w: "full", align: "center", gap: 6, wrap: true }, [
         ui.text(title, { size: 13, weight: "semibold", color: "text-strong", grow: 1 }),
@@ -1193,7 +1110,6 @@ module.exports = plugin.defineWindow((ctx) => {
     const incomplete = !!(scan.summary && scan.summary.incomplete);
     const ranList = runs.filter(r => r.status === "ok").map(r => r.name + " v" + (r.version || "?") + " (" + String(r.role || "").toLowerCase() + ")");
     const notRun = runs.filter(r => r.status !== "ok").map(r => r.name + " — " + runStatusText(r));
-    const skipped = scan.scope !== "full" ? ["Dependency advisories (OSV-Scanner) — not in Local scope"] : [];
     return card([
       ui.row({ w: "full", align: "center", gap: 6, wrap: true }, [
         badge(incomplete ? "No findings from completed scanners" : "No findings", incomplete ? "neutral" : "success"),
@@ -1201,11 +1117,11 @@ module.exports = plugin.defineWindow((ctx) => {
       txt(
         incomplete
           ? "The scanners that finished found nothing. The scan is partial, so this is not a clean result."
-          : "The scanners found no issues in the files and lockfiles they checked.",
+          : "The scanners found no issues in the scanned source files and working tree.",
         { size: 12, color: "text-weak" }
       ),
       kv("Scanned", ranList.length ? ranList.join(", ") : "No scanner completed."),
-      (notRun.length || skipped.length) ? kv("Not scanned", notRun.concat(skipped).join(" · ")) : null,
+      notRun.length ? kv("Not scanned", notRun.join(" · ")) : null,
     ], { key: "clean-state" });
   }
 
@@ -1217,15 +1133,7 @@ module.exports = plugin.defineWindow((ctx) => {
     for (const c of Array.isArray(f.context) ? f.context : []) rows.push(kv(c.label || "Context", c.text || ""));
     if (f.details && f.details !== f.message) rows.push(txt(f.details, { size: 11, color: "text-weak", selectable: true }));
     if (f.remediation) rows.push(kv("Fix", f.remediation));
-    if (f.package) {
-      const p = f.package;
-      rows.push(kv("Package", (p.name || "?") + "@" + (p.version || "?") + (p.ecosystem ? " · " + p.ecosystem : ""), { mono: true }));
-      rows.push(kv("Fixed in", p.fixedVersion || "No fixed version listed"));
-      if (p.manifest) rows.push(kv("Manifest", p.manifest, { mono: true }));
-    }
-    if (Array.isArray(f.aliases) && f.aliases.length) rows.push(kv("Aliases", f.aliases.join(", "), { mono: true }));
     if (Array.isArray(f.cwe) && f.cwe.length) rows.push(kv("CWE", f.cwe.join(", "), { mono: true }));
-    if (Array.isArray(f.references) && f.references.length) rows.push(kv("References", f.references.slice(0, 3).join("\n"), { mono: true }));
     if (Number.isFinite(f.confidence)) rows.push(kv("Confidence", Math.round(f.confidence * 100) + "%"));
     if (Array.isArray(f.tags) && f.tags.length) rows.push(kv("Tags", f.tags.join(", ")));
     rows.push(kv("Severity", (SEVERITY_LABEL[f.severity] || "Unrated") + (f.severitySource ? " · " + f.severitySource : "")));
@@ -1287,36 +1195,17 @@ module.exports = plugin.defineWindow((ctx) => {
       };
     }
     return {
-      title: "Dependency advisories",
-      description: "OSV-Scanner checks lockfiles against known advisories. Fixed versions come from advisory data; package names and versions are sent to api.osv.dev.",
-      empty: "No dependency advisories",
-      emptyBody: "OSV-Scanner found no known advisories in the lockfiles it checked.",
-      noun: "advisory",
+      title: "Secret findings",
+      description: "Gitleaks scans the working tree for exposed credentials. Matched values are redacted by the scanner and stripped again by the helper.",
+      empty: "No secrets found",
+      emptyBody: "Gitleaks found no exposed credentials in the working tree.",
+      noun: "finding",
     };
   }
 
   function scannerNotice(scan, category) {
     const runs = Array.isArray(scan.tools) ? scan.tools : [];
     const runInfo = runs.find(r => r.id === CATEGORY_TOOL[category]);
-    if (category === "dependency" && scan.scope !== "full") {
-      return card([
-        ui.row({ w: "full", align: "center", gap: 6, wrap: true }, [
-          ui.text("Dependencies were not checked", { size: 13, weight: "semibold", color: "text-strong", grow: 1 }),
-          badge("Local scope", "neutral"),
-        ]),
-        txt("This scan used Local scope, which runs Foxguard (code) and Gitleaks (secrets) offline. Choose Full scope on Overview and scan again to query OSV-Scanner.", { size: 11, color: "text-weak" }),
-        ui.row({ w: "full", align: "center", gap: 8, wrap: true }, [
-          ui.button({
-            key: "deps-open-overview",
-            text: "Open Overview",
-            variant: "outline",
-            size: "small",
-            label: "Open Overview to choose Full scope",
-            onPress: () => switchTab("overview"),
-          }),
-        ]),
-      ], { key: "category-notice-dependency" });
-    }
     if (!runInfo || runInfo.status !== "ok") {
       const name = runInfo ? runInfo.name : "The scanner";
       const detail = runInfo ? (runInfo.error || runStatusText(runInfo)) : "The scanner did not run.";
@@ -1414,11 +1303,7 @@ module.exports = plugin.defineWindow((ctx) => {
       const locText = shown.join("\n") + (g.locations.length > shown.length ? "\n+" + (g.locations.length - shown.length) + " more" : "");
       rows.push(kv("Where", locText, { mono: true }));
     }
-    if (g.category === "dependency" && g.packageName) {
-      rows.push(kv("Package", g.packageName + "@" + g.packageVersion + (g.fixedVersion ? " → " + g.fixedVersion : ""), { mono: true }));
-    }
-    if (g.advisories.length) rows.push(kv("Advisories", g.advisories.join(", "), { mono: true }));
-    const unit = g.category === "dependency" ? (g.count === 1 ? " advisory" : " advisories") : (g.count === 1 ? " finding" : " findings");
+    const unit = g.count === 1 ? " finding" : " findings";
     rows.push(ui.row({ w: "full", align: "center", gap: 8, wrap: true }, [
       ui.text(g.count + unit, { size: 11, color: "text-weaker", grow: 1 }),
       ui.button({
@@ -1456,9 +1341,6 @@ module.exports = plugin.defineWindow((ctx) => {
       ], { key: "suggestions-empty" }));
       return ui.col({ w: "full", gap: 8 }, rows);
     }
-    if (scan.scope !== "full") {
-      rows.push(txt("Code and secrets only. Dependencies were not checked in this scan.", { size: 11, color: "text-weak" }));
-    }
     const limit = Math.max(SUGGESTION_PAGE, Number(state.suggestionLimit) || SUGGESTION_PAGE);
     const visible = groups.slice(0, limit);
     visible.forEach((g, i) => rows.push(suggestionCard(g, i)));
@@ -1474,8 +1356,7 @@ module.exports = plugin.defineWindow((ctx) => {
   // ---------- tools ----------
   function privacySection() {
     const lines = [
-      "Local scope runs offline. Foxguard reads source files inside this workspace and Gitleaks scans the working tree for secrets. Neither this plugin nor its helper sends workspace data anywhere in Local mode.",
-      "Full scope adds OSV-Scanner, which sends package names, versions and ecosystems to api.osv.dev. Source code and file contents are not sent.",
+      "Both scanners run offline. Foxguard reads source files inside this workspace and Gitleaks scans the working tree for secrets. Neither this plugin nor its helper sends workspace data anywhere.",
       "Secret values are redacted by Gitleaks (--redact=100) and stripped again by the helper. The panel never shows matched secret text; it shows the file, line, rule and a rotation reminder.",
       "Scanners run with this workspace as their working directory and honor their own configuration files, such as .foxguard.yml, .gitleaks.toml and .gitleaksignore.",
       "A compatible scanner already on PATH is used when its version matches the supported range; otherwise the pinned managed copy is used. Incompatible versions are rejected rather than run.",
@@ -1694,7 +1575,6 @@ module.exports = plugin.defineWindow((ctx) => {
         { id: "overview", label: scan ? "Overview · " + total : "Overview" },
         { id: "code", label: "Code" + (scan ? " (" + (byCat.sast || 0) + ")" : "") },
         { id: "secrets", label: "Secrets" + (scan ? " (" + (byCat.secret || 0) + ")" : "") },
-        { id: "dependencies", label: "Deps" + (scan ? " (" + (byCat.dependency || 0) + ")" : "") },
         { id: "suggestions", label: "Suggestions" + (scan ? " (" + suggestionCount + ")" : "") },
         { id: "tools", label: installable ? "Tools (" + installable + " to install)" : "Tools" },
       ],
@@ -1711,7 +1591,7 @@ module.exports = plugin.defineWindow((ctx) => {
   function renderPanel(view) {
     const root = workspaceRoot();
     if (!sameRoot(root, state.root)) {
-      state = freshState(root, state.scope);
+      state = freshState(root);
     }
     if (root && !state.checking && !state.tools && !state.toolsError) {
       task.defer(() => {
@@ -1797,18 +1677,11 @@ module.exports = plugin.defineWindow((ctx) => {
     return root;
   }
 
-  function agentScope(value) {
-    if (value === undefined || value === null || value === "") return "local";
-    if (value === "local" || value === "full") return value;
-    throw new Error("Invalid scope '" + String(value) + "'. Use \"local\" (code and secrets, offline) or \"full\" (adds dependency advisories).");
-  }
-
   function agentCategory(value) {
     if (value === undefined || value === null || value === "" || value === "all") return "all";
     if (value === "sast" || value === "code") return "sast";
     if (value === "secret" || value === "secrets") return "secret";
-    if (value === "dependency" || value === "dependencies" || value === "deps") return "dependency";
-    throw new Error("Invalid category '" + String(value) + "'. Use \"sast\", \"secret\" or \"dependency\".");
+    throw new Error("Invalid category '" + String(value) + "'. Use \"sast\" or \"secret\".");
   }
 
   function agentSeverity(value) {
@@ -1838,16 +1711,6 @@ module.exports = plugin.defineWindow((ctx) => {
     if (f.line != null) out.line = f.line;
     if (f.column != null) out.column = f.column;
     if (f.remediation) out.fix = String(f.remediation);
-    if (f.category === "dependency" && f.package) {
-      const p = f.package;
-      out.package = {
-        name: p.name || "",
-        version: p.version || "",
-        ecosystem: p.ecosystem || "",
-        fixedVersion: p.fixedVersion || null,
-        manifest: p.manifest || f.path || "",
-      };
-    }
     if (detail) {
       if (f.message) out.message = String(f.message);
       if (f.evidence && f.category !== "secret") out.evidence = String(f.evidence);
@@ -1856,8 +1719,6 @@ module.exports = plugin.defineWindow((ctx) => {
       }
       if (f.details && f.details !== f.message) out.details = String(f.details);
       if (Array.isArray(f.cwe) && f.cwe.length) out.cwe = f.cwe.map(String);
-      if (Array.isArray(f.aliases) && f.aliases.length) out.aliases = f.aliases.map(String);
-      if (Array.isArray(f.references) && f.references.length) out.references = f.references.slice(0, 3).map(String);
       if (Number.isFinite(f.confidence)) out.confidence = f.confidence;
       if (Array.isArray(f.tags) && f.tags.length) out.tags = f.tags.map(String);
       if (f.severitySource) out.severitySource = String(f.severitySource);
@@ -1876,12 +1737,6 @@ module.exports = plugin.defineWindow((ctx) => {
       locations: g.locations.slice(0, AGENT_LOCATIONS_MAX),
     };
     if (g.locations.length > AGENT_LOCATIONS_MAX) out.moreLocations = g.locations.length - AGENT_LOCATIONS_MAX;
-    if (g.category === "dependency") {
-      out.package = g.packageName || "";
-      out.version = g.packageVersion || "";
-      out.fixedVersion = g.fixedVersion || null;
-    }
-    if (g.advisories.length) out.advisories = g.advisories.slice(0, 20);
     return out;
   }
 
@@ -1898,7 +1753,6 @@ module.exports = plugin.defineWindow((ctx) => {
     const out = {
       ok: true,
       workspace: scan.workspace || "",
-      scope: scan.scope === "full" ? "full" : "local",
       scanId: scan.scanId || "",
       startedAt: scan.startedAt || "",
       endedAt: scan.endedAt || "",
@@ -1930,7 +1784,6 @@ module.exports = plugin.defineWindow((ctx) => {
       suggestionsTruncated: sug.total > sug.items.length,
       topFindings: findings.slice(0, AGENT_TOP_FINDINGS).map(f => agentFinding(f, false)),
     };
-    if (out.scope === "local") out.notChecked = ["dependency"];
     if (summary.incomplete) {
       out.note = "Scan is partial: at least one scanner did not finish, missing scanners are never treated as clean, and the score is withheld. Call workspace_security_findings for every finding that was reported.";
     } else if (sug.total > sug.items.length) {
@@ -1956,23 +1809,20 @@ module.exports = plugin.defineWindow((ctx) => {
     changed.Fire();
   }
 
-  async function agentScan(root, scope) {
-    const timeout = scope === "full" ? 600 : 360;
-    const { data } = await runCli(withDataDir(["scan", "--workspace", root, "--scope", scope]), timeout);
+  async function agentScan(root) {
+    const { data } = await runCli(withDataDir(["scan", "--workspace", root]), 360);
     if (!data || !data.ok) throw new Error((data && data.error) || "The scan helper returned no result.");
     if (!data.summary || !Array.isArray(data.findings)) throw new Error("The scan helper returned an unexpected result.");
     adoptAgentScan(data, root);
     return data;
   }
 
-  // Reuse the last scan for this workspace unless refresh is requested or a
-  // different scope is explicitly asked for. Only an explicit agent call scans.
+  // Reuse the last scan for this workspace unless refresh is requested. Only an
+  // explicit agent call scans.
   async function agentScanForRead(root, args) {
-    const wanted = args.scope !== undefined && args.scope !== null && args.scope !== "" ? agentScope(args.scope) : "";
     const cached = cachedScan(root);
-    if (args.refresh !== true && cached && (!wanted || cached.scope === wanted)) return { scan: cached, fromCache: true };
-    const scope = wanted || (cached && cached.scope === "full" ? "full" : "local");
-    const scan = await agentScan(root, scope);
+    if (args.refresh !== true && cached) return { scan: cached, fromCache: true };
+    const scan = await agentScan(root);
     return { scan, fromCache: false };
   }
 
@@ -1981,14 +1831,13 @@ module.exports = plugin.defineWindow((ctx) => {
 
     ctx.AddMcpTool({
       name: "workspace_security_status",
-      description: "Report which pinned security scanners (Foxguard for code, Gitleaks for secrets, OSV-Scanner for dependencies) are installed for the Workspace Security plugin and whether local and full scans are ready. Read-only: never installs or downloads anything.",
+      description: "Report which pinned security scanners (Foxguard for code, Gitleaks for secrets) are installed for the Workspace Security plugin and whether scans are ready. Read-only: never installs or downloads anything.",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       async call() {
         const status = await fetchStatus();
         const tools = Array.isArray(status.tools) ? status.tools : [];
         const readyIds = tools.filter(t => t.status === "ready").map(t => t.id);
-        const missingLocal = neededFor("local").filter(id => !readyIds.includes(id));
-        const missingFull = neededFor("full").filter(id => !readyIds.includes(id));
+        const missing = neededFor().filter(id => !readyIds.includes(id));
         if (state.root) {
           state = { ...state, tools, toolsPlatform: status.platform || "", toolsError: "", checking: false };
           changed.Fire();
@@ -2011,8 +1860,8 @@ module.exports = plugin.defineWindow((ctx) => {
             sizeMB: t.sizeMB != null ? t.sizeMB : null,
             installable: !!t.platformSupported && !(t.status === "ready" && t.pinned),
           })),
-          ready: { local: missingLocal.length === 0, full: missingFull.length === 0 },
-          missing: { local: missingLocal, full: missingFull },
+          ready: missing.length === 0,
+          missing,
           note: "Agent tools never download or install scanners. The user can install pinned scanners from the Workspace Security panel (Tools tab) after explicit confirmation; a scan with missing scanners still runs the ready ones and is marked partial.",
         };
       },
@@ -2020,33 +1869,25 @@ module.exports = plugin.defineWindow((ctx) => {
 
     ctx.AddMcpTool({
       name: "workspace_security_scan",
-      description: "Run a report-only security scan of the current session workspace. scope \"local\" (default) runs Foxguard (SAST) and Gitleaks (secrets) offline; \"full\" also runs OSV-Scanner, which sends package names and versions to api.osv.dev (never source code). Returns posture (score is withheld when incomplete), per-scanner status, grouped fix suggestions and top findings. Never installs scanners and never edits, fixes or suppresses files. Secrets are always redacted. Results are reused by workspace_security_findings, workspace_security_suggestions and the Workspace Security panel.",
-      inputSchema: {
-        type: "object",
-        properties: {
-          scope: { type: "string", enum: ["local", "full"], description: "local (default): code and secrets, offline. full: adds dependency advisories via api.osv.dev." },
-        },
-        additionalProperties: false,
-      },
+      description: "Run a report-only security scan of the current session workspace. Runs Foxguard (SAST) and Gitleaks (secrets) offline. Returns posture (score is withheld when incomplete), per-scanner status, grouped fix suggestions and top findings. Never installs scanners and never edits, fixes or suppresses files. Secrets are always redacted. Results are reused by workspace_security_findings, workspace_security_suggestions and the Workspace Security panel.",
+      inputSchema: { type: "object", properties: {}, additionalProperties: false },
       async call(args, context) {
         const root = requireAgentWorkspace(context);
-        const scope = agentScope(args && args.scope);
-        const scan = await agentScan(root, scope);
+        const scan = await agentScan(root);
         return agentScanResult(scan);
       },
     });
 
     ctx.AddMcpTool({
       name: "workspace_security_findings",
-      description: "List redacted findings from the latest Workspace Security scan of the current session workspace. Reuses the cached scan when it matches; otherwise runs a scan first (report-only, never installs or edits). Filter by category (sast, secret, dependency) and severity. Set details true for message, context, CWE, aliases, references and confidence; secret values are never included. Use workspace_security_suggestions for grouped fixes.",
+      description: "List redacted findings from the latest Workspace Security scan of the current session workspace. Reuses the cached scan when it matches; otherwise runs a scan first (report-only, never installs or edits). Filter by category (sast, secret) and severity. Set details true for message, context, CWE and confidence; secret values are never included. Use workspace_security_suggestions for grouped fixes.",
       inputSchema: {
         type: "object",
         properties: {
-          category: { type: "string", enum: ["sast", "secret", "dependency"], description: "Only return findings in this category (code, secrets or dependencies)." },
+          category: { type: "string", enum: ["sast", "secret"], description: "Only return findings in this category (code or secrets)." },
           severity: { type: "string", enum: ["critical", "high", "medium", "low", "unknown"], description: "Only return findings with this severity." },
           limit: { type: "integer", minimum: 1, maximum: AGENT_FINDINGS_MAX, description: "Maximum findings to return (default " + AGENT_FINDINGS_DEFAULT + ", max " + AGENT_FINDINGS_MAX + ")." },
-          details: { type: "boolean", description: "Include message, context, CWE, aliases, references and confidence (default false). Secret values are never included." },
-          scope: { type: "string", enum: ["local", "full"], description: "Scope to use only when a scan must be run (default local, or the cached scan's scope when refreshing). Ignored when a matching cached scan exists." },
+          details: { type: "boolean", description: "Include message, context, CWE and confidence (default false). Secret values are never included." },
           refresh: { type: "boolean", description: "Run a fresh scan instead of reusing the cached scan (default false)." },
         },
         additionalProperties: false,
@@ -2069,7 +1910,6 @@ module.exports = plugin.defineWindow((ctx) => {
           ok: true,
           workspace: scan.workspace || root,
           scanId: scan.scanId || "",
-          scope: scan.scope === "full" ? "full" : "local",
           fromCache,
           scannedAt: scan.endedAt || "",
           incomplete: !!(scan.summary && scan.summary.incomplete),
@@ -2078,7 +1918,6 @@ module.exports = plugin.defineWindow((ctx) => {
           returned: items.length,
           findings: items,
         };
-        if (out.scope === "local") out.notChecked = ["dependency"];
         if (matched.length > items.length) {
           out.note = "Showing " + items.length + " of " + matched.length + " matching findings. Raise limit (max " + AGENT_FINDINGS_MAX + ") or filter by category/severity.";
         }
@@ -2089,12 +1928,11 @@ module.exports = plugin.defineWindow((ctx) => {
 
     ctx.AddMcpTool({
       name: "workspace_security_suggestions",
-      description: "Return grouped, prioritized fix suggestions derived from the latest Workspace Security scan of the current session workspace: secrets to rotate, packages to upgrade (with fixed versions and advisory IDs) and code rules with remediation and locations. Reuses the cached scan or runs one first (report-only). Advisory only: the plugin never edits, patches or commits anything.",
+      description: "Return grouped, prioritized fix suggestions derived from the latest Workspace Security scan of the current session workspace: secrets to rotate and code rules with remediation and locations. Reuses the cached scan or runs one first (report-only). Advisory only: the plugin never edits, patches or commits anything.",
       inputSchema: {
         type: "object",
         properties: {
           limit: { type: "integer", minimum: 1, maximum: AGENT_FINDINGS_MAX, description: "Maximum suggestion groups to return (default " + AGENT_SUGGESTIONS_MAX + ", max " + AGENT_FINDINGS_MAX + ")." },
-          scope: { type: "string", enum: ["local", "full"], description: "Scope to use only when a scan must be run (default local, or the cached scan's scope when refreshing). Ignored when a matching cached scan exists." },
           refresh: { type: "boolean", description: "Run a fresh scan instead of reusing the cached scan (default false)." },
         },
         additionalProperties: false,
@@ -2110,7 +1948,6 @@ module.exports = plugin.defineWindow((ctx) => {
           ok: true,
           workspace: scan.workspace || root,
           scanId: scan.scanId || "",
-          scope: scan.scope === "full" ? "full" : "local",
           fromCache,
           scannedAt: scan.endedAt || "",
           incomplete: !!(scan.summary && scan.summary.incomplete),
@@ -2119,7 +1956,6 @@ module.exports = plugin.defineWindow((ctx) => {
           suggestions: items,
           note: "Report-only: review each suggestion and apply the change yourself. Nothing is patched, suppressed or committed.",
         };
-        if (out.scope === "local") out.notChecked = ["dependency"];
         if (out.incomplete) out.partial = "This scan is partial: suggestions cover only the scanners that finished.";
         if (groups.length > items.length) out.more = groups.length - items.length;
         return out;
@@ -2128,7 +1964,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     ctx.AddMcpTool({
       name: "workspace_security_open",
-      description: "Open the Workspace Security panel in the OpenCode (Rune) side panel and focus a tab: overview, code, secrets, dependencies, suggestions or tools. Opening never scans. The tools tab only shows scanner status; installing scanners still requires explicit user confirmation in the panel.",
+      description: "Open the Workspace Security panel in the OpenCode (Rune) side panel and focus a tab: overview, code, secrets, suggestions or tools. Opening never scans. The tools tab only shows scanner status; installing scanners still requires explicit user confirmation in the panel.",
       inputSchema: {
         type: "object",
         properties: {
@@ -2144,7 +1980,7 @@ module.exports = plugin.defineWindow((ctx) => {
           tab = a.tab;
         }
         const root = workspaceRoot();
-        if (!sameRoot(root, state.root)) state = freshState(root, state.scope);
+        if (!sameRoot(root, state.root)) state = freshState(root);
         state = { ...state, tab };
         changed.Fire();
         Layout.OpenPanel("main");
@@ -2172,7 +2008,7 @@ module.exports = plugin.defineWindow((ctx) => {
   ctx.AddPanel({
     id: "main",
     title: "Workspace Security",
-    description: "Scan code, secrets and dependencies with pinned, verified scanners",
+    description: "Scan code and secrets with pinned, verified offline scanners",
     icon: "security",
     order: 18,
     wide: true,
@@ -2181,7 +2017,7 @@ module.exports = plugin.defineWindow((ctx) => {
     onFocus: () => {
       const root = workspaceRoot();
       if (!sameRoot(root, state.root)) {
-        state = freshState(root, state.scope);
+        state = freshState(root);
         changed.Fire();
       }
       if (root && !state.checking && !state.tools) loadStatus(root);

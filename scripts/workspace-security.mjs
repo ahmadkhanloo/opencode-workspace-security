@@ -1,9 +1,8 @@
 // Workspace Security helper.
 //
-// Wraps three pinned, single-binary scanners for the OpenCode plugin:
+// Wraps two pinned, single-binary scanners for the OpenCode plugin:
 //   foxguard      SAST (offline)
 //   gitleaks      secrets (offline, redacted at the scanner)
-//   osv-scanner   dependency advisories (online lookup to api.osv.dev)
 //
 // The helper never installs anything during a scan and never writes inside the
 // scanned workspace. JSON goes to stdout; diagnostics go to stderr.
@@ -16,14 +15,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 export const SCHEMA_VERSION = 1;
-export const PLUGIN_VERSION = "0.1.0";
-export const TOOL_IDS = ["foxguard", "gitleaks", "osv-scanner"];
+export const PLUGIN_VERSION = "0.2.0";
+export const TOOL_IDS = ["foxguard", "gitleaks"];
 export const SEVERITIES = ["critical", "high", "medium", "low", "unknown"];
 export const SEVERITY_WEIGHTS = { critical: 25, high: 12, medium: 4, low: 1, unknown: 4 };
 export const MAX_FINDINGS = 500;
 export const MAX_DETAILS = 4000;
 export const MAX_EVIDENCE = 2000;
-export const SCAN_TIMEOUTS_MS = { foxguard: 180000, gitleaks: 120000, "osv-scanner": 180000 };
+export const SCAN_TIMEOUTS_MS = { foxguard: 180000, gitleaks: 120000 };
 const DOWNLOAD_TIMEOUT_MS = 300000;
 const VERSION_TIMEOUT_MS = 10000;
 const MAX_BUFFER = 32 * 1024 * 1024;
@@ -74,25 +73,6 @@ export const TOOLS = {
       "linux-arm64": { file: "gitleaks_8.30.1_linux_arm64.tar.gz", kind: "tar.gz", entry: "gitleaks", sha256: "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080", sizeMB: 7.2 },
       "darwin-x64": { file: "gitleaks_8.30.1_darwin_x64.tar.gz", kind: "tar.gz", entry: "gitleaks", sha256: "dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709", sizeMB: 8.0 },
       "darwin-arm64": { file: "gitleaks_8.30.1_darwin_arm64.tar.gz", kind: "tar.gz", entry: "gitleaks", sha256: "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5", sizeMB: 7.5 },
-    },
-  }),
-  "osv-scanner": tool("osv-scanner", {
-    name: "OSV-Scanner",
-    role: "Dependencies",
-    category: "dependency",
-    license: "Apache-2.0",
-    repo: "google/osv-scanner",
-    version: "2.8.1",
-    tag: "v2.8.1",
-    network: true,
-    compatibility: "2.x",
-    assets: {
-      "win32-x64": { file: "osv-scanner_windows_amd64.exe", kind: "raw", sha256: "aa70d283726977941ff7a0f227601f763b359b68d81f24e8514e7fe7b90809af", sizeMB: 61.2 },
-      "win32-arm64": { file: "osv-scanner_windows_arm64.exe", kind: "raw", sha256: "b69ad6146847a06e01047dd1f67512745fd725289b67394235608943f6a087d9", sizeMB: 56.4 },
-      "linux-x64": { file: "osv-scanner_linux_amd64", kind: "raw", sha256: "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f", sizeMB: 60.0 },
-      "linux-arm64": { file: "osv-scanner_linux_arm64", kind: "raw", sha256: "883a9bd165b837e92a745ec87d7a307d663420009f553d1a78415a399a7d63fc", sizeMB: 55.9 },
-      "darwin-x64": { file: "osv-scanner_darwin_amd64", kind: "raw", sha256: "a4c9f489224ef5e0696fb7bb4d85bacdf24b668107af0c072f91298d68662c45", sizeMB: 61.3 },
-      "darwin-arm64": { file: "osv-scanner_darwin_arm64", kind: "raw", sha256: "93c32a5854767fe0d99a5065ee082d9d9f62a20499b3dae2d0d7d21e62d84fe5", sizeMB: 57.6 },
     },
   }),
 };
@@ -152,7 +132,6 @@ export function isCompatible(toolId, version) {
   if (!version) return false;
   if (toolId === "foxguard") return version.major === 0 && version.minor === 14;
   if (toolId === "gitleaks") return version.major === 8;
-  if (toolId === "osv-scanner") return version.major === 2;
   return false;
 }
 
@@ -776,192 +755,12 @@ export function normalizeGitleaks(raw, options = {}) {
   return out;
 }
 
-function severityFromScore(numeric) {
-  if (!Number.isFinite(numeric) || numeric <= 0) return "unknown";
-  if (numeric >= 9) return "critical";
-  if (numeric >= 7) return "high";
-  if (numeric >= 4) return "medium";
-  return "low";
-}
-
-export function osvSeverity(vuln) {
-  const db = vuln && vuln.database_specific;
-  if (db && typeof db.severity === "string") {
-    const mapped = normalizeSeverity(db.severity);
-    if (mapped !== "unknown") return mapped;
-  }
-  const numeric = Number(vuln && vuln.max_severity);
-  const fromScore = severityFromScore(numeric);
-  if (fromScore !== "unknown") return fromScore;
-  return "unknown";
-}
-
-export function osvGroupSeverity(group) {
-  const raw = group && group.max_severity;
-  if (raw === undefined || raw === null || raw === "") return "unknown";
-  if (typeof raw === "string") {
-    const mapped = normalizeSeverity(raw);
-    if (mapped !== "unknown") return mapped;
-  }
-  return severityFromScore(Number(raw));
-}
-
-function osvFixedVersions(vuln, pkg) {
-  const fixed = [];
-  const affected = Array.isArray(vuln && vuln.affected) ? vuln.affected : [];
-  for (const a of affected) {
-    const ap = a && a.package;
-    if (ap && pkg && (ap.name !== pkg.name || ap.ecosystem !== pkg.ecosystem)) continue;
-    const ranges = Array.isArray(a && a.ranges) ? a.ranges : [];
-    for (const range of ranges) {
-      const events = Array.isArray(range && range.events) ? range.events : [];
-      for (const ev of events) {
-        if (ev && ev.fixed && !fixed.includes(String(ev.fixed))) fixed.push(String(ev.fixed));
-      }
-    }
-    if (Array.isArray(a && a.versions) && a.versions.length && !fixed.length && packageHasSingleVersion(a.versions)) {
-      // OSV version lists are affected versions, not fixes. Never treat them as fixes.
-    }
-  }
-  return fixed;
-}
-
-function packageHasSingleVersion() {
-  return false;
-}
-
-function osvAliases(vuln) {
-  return Array.isArray(vuln && vuln.aliases) ? vuln.aliases.map(String) : [];
-}
-
-function osvReferences(vulns) {
-  const seen = new Set();
-  const out = [];
-  for (const v of vulns) {
-    const refs = Array.isArray(v && v.references) ? v.references : [];
-    for (const r of refs) {
-      const url = r && typeof r.url === "string" ? r.url : "";
-      if (!/^https?:\/\//i.test(url) || seen.has(url)) continue;
-      seen.add(url);
-      out.push(url);
-      if (out.length >= 5) return out;
-    }
-  }
-  return out;
-}
-
-function osvCwes(vulns) {
-  const set = new Set();
-  for (const v of vulns) {
-    const ids = v && v.database_specific && v.database_specific.cwe_ids;
-    if (Array.isArray(ids)) for (const id of ids) if (id) set.add(String(id));
-  }
-  return Array.from(set).slice(0, 6);
-}
-
-export function normalizeOsv(raw, options = {}) {
-  const workspace = options.workspace || process.cwd();
-  if (raw === null || raw === undefined) throw new Error("Unrecognized OSV-Scanner report: expected a JSON object.");
-  if (Array.isArray(raw)) throw new Error("Unrecognized OSV-Scanner report: expected the v2 JSON object with results.");
-  if (typeof raw !== "object") throw new Error("Unrecognized OSV-Scanner report.");
-  const results = Array.isArray(raw.results) ? raw.results : [];
-  const out = [];
-  const seen = new Set();
-  for (const result of results) {
-    if (!result || typeof result !== "object") continue;
-    const manifest = relativePath((result.source && result.source.path) || "", workspace);
-    const packages = Array.isArray(result.packages) ? result.packages : [];
-    for (const entry of packages) {
-      if (!entry || typeof entry !== "object") continue;
-      const pkg = entry.package || {};
-      const name = normalizeText(pkg.name);
-      const version = normalizeText(pkg.version);
-      const ecosystem = normalizeText(pkg.ecosystem);
-      const vulns = Array.isArray(entry.vulnerabilities) ? entry.vulnerabilities.filter(v => v && typeof v === "object") : [];
-      if (!vulns.length) continue;
-      const byId = new Map();
-      for (const v of vulns) {
-        if (v.id) byId.set(String(v.id), v);
-        for (const alias of osvAliases(v)) if (!byId.has(alias)) byId.set(alias, v);
-      }
-      const groups = Array.isArray(entry.groups) && entry.groups.length ? entry.groups : vulns.map(v => ({ ids: [v.id] }));
-      for (const group of groups) {
-        const ids = Array.isArray(group && group.ids) ? group.ids.map(String).filter(Boolean) : [];
-        if (!ids.length) continue;
-        const members = [];
-        for (const id of ids) {
-          const v = byId.get(id);
-          if (v && !members.includes(v)) members.push(v);
-        }
-        if (!members.length) continue;
-        const primaryId = ids[0];
-        const rep = byId.get(primaryId) || members[0];
-        const aliases = new Set();
-        for (const id of ids) if (id !== primaryId) aliases.add(id);
-        for (const v of members) {
-          if (v.id && v.id !== primaryId) aliases.add(String(v.id));
-          for (const a of osvAliases(v)) if (a !== primaryId) aliases.add(a);
-        }
-        let severity = "unknown";
-        for (const v of members) {
-          const s = osvSeverity(v);
-          if (rankSeverity(s) < rankSeverity(severity)) severity = s;
-        }
-        if (severity === "unknown") {
-          const groupSeverity = osvGroupSeverity(group);
-          if (groupSeverity !== "unknown") severity = groupSeverity;
-        }
-        const fixedVersions = [];
-        for (const v of members) {
-          for (const fv of osvFixedVersions(v, { name, ecosystem })) if (!fixedVersions.includes(fv)) fixedVersions.push(fv);
-        }
-        const summary = normalizeText(rep.summary) || normalizeText(rep.details).slice(0, 180) || ("Known vulnerability " + primaryId + " in " + name + "@" + version);
-        const details = truncateText(String(rep.details || "").trim(), MAX_DETAILS);
-        const dedupeKey = [manifest, ecosystem, name, version, primaryId].join("|");
-        if (seen.has(dedupeKey)) continue;
-        seen.add(dedupeKey);
-        const finding = {
-          id: stableId(["dependency", "osv-scanner", manifest, ecosystem, name, version, primaryId]),
-          category: "dependency",
-          severity,
-          severitySource: severity === "unknown" ? "No severity in OSV advisory data" : "OSV advisory severity",
-          tool: "osv-scanner",
-          ruleId: primaryId,
-          title: summary,
-          message: summary,
-          details,
-          aliases: Array.from(aliases).slice(0, 8),
-          references: osvReferences(members),
-          cwe: osvCwes(members),
-          path: manifest,
-          line: null,
-          column: null,
-          package: {
-            name,
-            version,
-            ecosystem,
-            fixedVersion: fixedVersions[0] || null,
-            fixedVersions: fixedVersions.slice(0, 5),
-            manifest,
-          },
-          remediation: fixedVersions.length
-            ? "Upgrade " + name + " to " + fixedVersions[0] + " or later, then refresh the lockfile."
-            : "No fixed version is listed in the advisory data. Review the advisory and consider replacing or isolating the package.",
-          tags: [],
-        };
-        out.push(finding);
-      }
-    }
-  }
-  return out;
-}
-
 function rankSeverity(severity) {
   const i = SEVERITIES.indexOf(severity);
   return i === -1 ? SEVERITIES.length : i;
 }
 
-const CATEGORY_RANK = { secret: 0, sast: 1, dependency: 2 };
+const CATEGORY_RANK = { secret: 0, sast: 1 };
 
 export function compareFindings(a, b) {
   const sev = rankSeverity(a.severity) - rankSeverity(b.severity);
@@ -977,7 +776,7 @@ export function compareFindings(a, b) {
 
 export function summarizeFindings(findings, options = {}) {
   const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 };
-  const byCategory = { sast: 0, secret: 0, dependency: 0 };
+  const byCategory = { sast: 0, secret: 0 };
   for (const f of findings) {
     if (Object.prototype.hasOwnProperty.call(bySeverity, f.severity)) bySeverity[f.severity] += 1;
     else bySeverity.unknown += 1;
@@ -993,10 +792,10 @@ export function summarizeFindings(findings, options = {}) {
   };
 }
 
-export function computePosture(summary, scope) {
+export function computePosture(summary) {
   const complete = !!summary && !summary.incomplete;
   if (!complete) {
-    return { complete: false, score: null, grade: null, status: "incomplete", label: "Incomplete scan", scope: scope || "local" };
+    return { complete: false, score: null, grade: null, status: "incomplete", label: "Incomplete scan" };
   }
   let penalty = 0;
   for (const sev of SEVERITIES) penalty += (summary.bySeverity[sev] || 0) * SEVERITY_WEIGHTS[sev];
@@ -1004,13 +803,13 @@ export function computePosture(summary, scope) {
   const grade = score >= 95 ? "A" : score >= 85 ? "B" : score >= 70 ? "C" : score >= 50 ? "D" : "F";
   const status = summary.total === 0 ? "clean" : (summary.bySeverity.critical || 0) + (summary.bySeverity.high || 0) > 0 ? "action" : "review";
   const label = status === "clean" ? "Clean for scanned scope" : status === "action" ? "Action needed" : "Review recommended";
-  return { complete: true, score, grade, status, label, scope: scope || "local" };
+  return { complete: true, score, grade, status, label };
 }
 
 // ---------- scan ----------
 
-function requestedTools(scope) {
-  return scope === "full" ? ["foxguard", "gitleaks", "osv-scanner"] : ["foxguard", "gitleaks"];
+function requestedTools() {
+  return TOOL_IDS.slice();
 }
 
 function toolErrorRun(t, status, startedAt) {
@@ -1065,18 +864,6 @@ function runOneTool(t, ctx) {
         if (!Array.isArray(raw)) error = "Gitleaks wrote an unrecognized JSON report.";
         else findings = normalizeGitleaks(raw, { workspace });
       }
-    } else if (t.id === "osv-scanner") {
-      res = runImpl(status.path, [
-        "scan", "source", "-r", ".", "--format", "json", "--verbosity", "error",
-      ], { cwd: workspace, timeout, env: minimalEnv(), windowsHide: true, maxBuffer: MAX_BUFFER });
-      if (!res || res.error) error = "OSV-Scanner " + failureText(res);
-      else if (res.status === 127) error = "OSV-Scanner could not reach api.osv.dev (exit 127). Check network access or use Local scope.";
-      else if (res.status !== 0 && res.status !== 1) error = "OSV-Scanner scan failed (" + failureText(res) + ")";
-      else {
-        const raw = parseReport(res.stdout);
-        if (!raw) error = "OSV-Scanner returned no valid JSON report (" + failureText(res) + ").";
-        else findings = normalizeOsv(raw, { workspace });
-      }
     } else {
       error = "Unsupported scanner: " + t.id;
     }
@@ -1102,7 +889,6 @@ function runOneTool(t, ctx) {
 
 export async function scanWorkspace(options = {}) {
   const dataDir = path.resolve(options.dataDir || defaultDataDir());
-  const scope = options.scope === "full" ? "full" : "local";
   const platform = options.platform || process.platform;
   const arch = options.arch || process.arch;
   const runImpl = options.runImpl || runProcess;
@@ -1120,7 +906,7 @@ export async function scanWorkspace(options = {}) {
   fs.mkdirSync(tmpDir, { recursive: true });
   const statusResult = getStatuses({ dataDir, platform, arch, runImpl, lookupPath: options.lookupPath });
   const statusById = new Map(statusResult.tools.map(s => [s.id, s]));
-  const requested = requestedTools(scope);
+  const requested = requestedTools();
   const runs = [];
   const allFindings = [];
   try {
@@ -1140,14 +926,13 @@ export async function scanWorkspace(options = {}) {
   const truncated = totalFound > MAX_FINDINGS;
   const kept = truncated ? allFindings.slice(0, MAX_FINDINGS) : allFindings;
   const summary = summarizeFindings(allFindings, { incomplete, truncated, totalFound });
-  const posture = computePosture(summary, scope);
+  const posture = computePosture(summary);
   const endedAt = new Date();
   return {
     ok: true,
     schemaVersion: SCHEMA_VERSION,
     scanId,
     workspace,
-    scope,
     requestedTools: requested,
     startedAt: startedAt.toISOString(),
     endedAt: endedAt.toISOString(),
@@ -1192,12 +977,12 @@ export async function main(argv = process.argv.slice(2)) {
     return getStatuses({ dataDir, platform, arch });
   }
   if (command === "install") {
-    if (!opts.tool) return { ok: false, code: "invalid_args", error: "Use --tool <foxguard|gitleaks|osv-scanner>." };
+    if (!opts.tool) return { ok: false, code: "invalid_args", error: "Use --tool <foxguard|gitleaks>." };
     return installTool({ dataDir, toolId: String(opts.tool), platform, arch });
   }
   if (command === "scan") {
-    if (!opts.workspace) return { ok: false, code: "invalid_args", error: "Use --workspace <folder> --scope <local|full>." };
-    return scanWorkspace({ dataDir, workspace: String(opts.workspace), scope: opts.scope === "full" ? "full" : "local", platform, arch });
+    if (!opts.workspace) return { ok: false, code: "invalid_args", error: "Use --workspace <folder>." };
+    return scanWorkspace({ dataDir, workspace: String(opts.workspace), platform, arch });
   }
   return { ok: false, code: "invalid_args", error: "Unknown command. Use status, install or scan." };
 }

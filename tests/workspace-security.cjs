@@ -24,8 +24,8 @@ async function checkAsync(name, fn) {
   const h = await import(pathToFileURL(helperPath).href);
 
   // ---------- pinned tool lock ----------
-  check('tool lock pins three scanners with full SHA-256 and URLs', () => {
-    assert.deepEqual(h.TOOL_IDS, ['foxguard', 'gitleaks', 'osv-scanner']);
+  check('tool lock pins two scanners with full SHA-256 and URLs', () => {
+    assert.deepEqual(h.TOOL_IDS, ['foxguard', 'gitleaks']);
     for (const id of h.TOOL_IDS) {
       const t = h.TOOLS[id];
       assert.equal(t.id, id);
@@ -41,11 +41,11 @@ async function checkAsync(name, fn) {
         assert.equal(full.url, 'https://github.com/' + t.repo + '/releases/download/v' + t.version + '/' + a.file);
       }
     }
+    assert.equal(h.TOOLS.foxguard.network, false);
     assert.equal(h.TOOLS.gitleaks.network, false);
-    assert.equal(h.TOOLS['osv-scanner'].network, true);
+    assert.equal(h.TOOLS['osv-scanner'], undefined);
     assert.equal(h.assetFor('foxguard', 'win32', 'x64').sha256, '83b1512b6e22463055cf45d16620578ac41f02a090f912069d9d4223ae517949');
     assert.equal(h.assetFor('gitleaks', 'win32', 'x64').sha256, 'd29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e');
-    assert.equal(h.assetFor('osv-scanner', 'win32', 'x64').sha256, 'aa70d283726977941ff7a0f227601f763b359b68d81f24e8514e7fe7b90809af');
     assert.equal(h.assetFor('foxguard', 'aix', 'ppc64'), null);
   });
 
@@ -76,10 +76,9 @@ async function checkAsync(name, fn) {
     assert.equal(h.isCompatible('foxguard', h.parseVersion('foxguard 1.14.0')), false);
     assert.equal(h.isCompatible('gitleaks', h.parseVersion('8.30.1')), true);
     assert.equal(h.isCompatible('gitleaks', h.parseVersion('9.0.0')), false);
-    assert.equal(h.isCompatible('osv-scanner', h.parseVersion('osv-scanner version: 2.8.1\ncommit: abc')), true);
-    assert.equal(h.isCompatible('osv-scanner', h.parseVersion('osv-scanner version: 1.9.0')), false);
+    assert.equal(h.isCompatible('osv-scanner', h.parseVersion('2.8.1')), false);
     assert.equal(h.pickVersion('other 1.0.0 then 8.30.1', 'gitleaks').version, '8.30.1');
-    assert.equal(h.pickVersion('tool v2.0.0 and v2.8.1', 'osv-scanner').version, '2.8.1');
+    assert.equal(h.pickVersion('tool v9.0.0 and v8.30.1', 'gitleaks').version, '8.30.1');
     assert.equal(h.normalizeSeverity('MODERATE'), 'medium');
     assert.equal(h.normalizeSeverity('informational'), 'low');
     assert.equal(h.normalizeSeverity('bogus'), 'unknown');
@@ -143,96 +142,37 @@ async function checkAsync(name, fn) {
     assert.throws(() => h.normalizeGitleaks({}), /expected a JSON array/);
   });
 
-  check('osv v2 fixture normalizes groups, severity, fixes and provenance', () => {
-    const raw = JSON.parse(readFixture('osv-results.json'));
-    const out = h.normalizeOsv(raw, { workspace: '/' });
-    assert.equal(out.length, 2);
-    const go = out.find(f => f.ruleId === 'GO-2021-0053');
-    const rust = out.find(f => f.ruleId === 'GHSA-m5pq-gvj9-9vr8');
-    assert.ok(go && rust);
-    assert.equal(go.severity, 'unknown');
-    assert.equal(go.severitySource, 'No severity in OSV advisory data');
-    assert.equal(go.package.name, 'github.com/gogo/protobuf');
-    assert.equal(go.package.version, '1.3.1');
-    assert.equal(go.package.ecosystem, 'Go');
-    assert.equal(go.package.fixedVersion, '1.3.2');
-    assert.equal(go.path, 'path/to/go.mod');
-    assert.equal(go.line, null);
-    assert.equal(rust.severity, 'high');
-    assert.equal(rust.severitySource, 'OSV advisory severity');
-    assert.equal(rust.package.name, 'regex');
-    assert.equal(rust.package.version, '1.5.1');
-    assert.equal(rust.package.fixedVersion, '1.5.5');
-    assert.equal(rust.path, 'path/to/sub-rust-project/Cargo.lock');
-    assert.ok(rust.aliases.includes('RUSTSEC-2022-0013'));
-    assert.ok(rust.aliases.includes('CVE-2022-24713'));
-    assert.ok(rust.cwe.includes('CWE-400'));
-    assert.ok(rust.references.length >= 1 && rust.references.every(u => /^https:\/\//.test(u)));
-    assert.match(rust.remediation, /Upgrade regex to 1\.5\.5/);
-    assert.equal(rust.details.length > 0, true);
-    for (const f of out) {
-      assert.equal(f.category, 'dependency');
-      assert.equal(f.tool, 'osv-scanner');
-      assert.match(f.id, /^[0-9a-f]{16}$/);
-    }
-    assert.throws(() => h.normalizeOsv([]), /expected the v2 JSON object/);
-  });
-
-  check('osv severity fallbacks: database_specific, numeric score, group max_severity', () => {
-    assert.equal(h.osvSeverity({ database_specific: { severity: 'MODERATE' } }), 'medium');
-    assert.equal(h.osvSeverity({ database_specific: { severity: 'LOW' } }), 'low');
-    assert.equal(h.osvSeverity({ max_severity: 9.1 }), 'critical');
-    assert.equal(h.osvSeverity({ max_severity: 7.5 }), 'high');
-    assert.equal(h.osvSeverity({ max_severity: 5 }), 'medium');
-    assert.equal(h.osvSeverity({ max_severity: 2.1 }), 'low');
-    assert.equal(h.osvSeverity({ max_severity: 0 }), 'unknown');
-    assert.equal(h.osvSeverity({}), 'unknown');
-    assert.equal(h.osvGroupSeverity({ max_severity: 8.1 }), 'high');
-    assert.equal(h.osvGroupSeverity({ max_severity: 'CRITICAL' }), 'critical');
-    assert.equal(h.osvGroupSeverity({}), 'unknown');
-    const raw = {
-      results: [{
-        source: { path: '/ws/package-lock.json' },
-        packages: [{
-          package: { name: 'left-pad', version: '1.0.0', ecosystem: 'npm' },
-          groups: [{ ids: ['OSV-2026-1'], max_severity: '8.8' }],
-          vulnerabilities: [{ id: 'OSV-2026-1', summary: 'Prototype pollution', affected: [{ package: { name: 'left-pad', ecosystem: 'npm' }, ranges: [{ events: [{ introduced: '0' }, { fixed: '1.0.1' }] }] }] }],
-        }],
-      }],
-    };
-    const out = h.normalizeOsv(raw, { workspace: '/ws' });
-    assert.equal(out.length, 1);
-    assert.equal(out[0].severity, 'high');
-    assert.equal(out[0].severitySource, 'OSV advisory severity');
-    assert.equal(out[0].package.fixedVersion, '1.0.1');
-    assert.equal(out[0].path, 'package-lock.json');
+  check('dependency scanners and dependency normalizers are gone', () => {
+    assert.equal(h.normalizeOsv, undefined);
+    assert.equal(h.osvSeverity, undefined);
+    assert.equal(h.osvGroupSeverity, undefined);
+    assert.equal(h.TOOLS['osv-scanner'], undefined);
   });
 
   // ---------- summary and posture ----------
   const fixtureFindings = () => [
     ...h.normalizeFoxguard(JSON.parse(readFixture('foxguard-native-report-v1.json')), { workspace: root }),
     ...h.normalizeGitleaks(JSON.parse(readFixture('gitleaks-report.json')), { workspace: root }),
-    ...h.normalizeOsv(JSON.parse(readFixture('osv-results.json')), { workspace: '/' }),
   ];
 
   check('summary and posture scoring policy', () => {
     assert.deepEqual(h.SEVERITY_WEIGHTS, { critical: 25, high: 12, medium: 4, low: 1, unknown: 4 });
     const all = fixtureFindings().sort(h.compareFindings);
-    assert.deepEqual(all.map(f => f.severity), ['critical', 'critical', 'high', 'unknown']);
+    assert.deepEqual(all.map(f => f.severity), ['critical', 'critical']);
     assert.equal(all[0].category, 'secret', 'secret sorts before sast at the same severity');
     const summary = h.summarizeFindings(all);
     assert.deepEqual(summary, {
-      total: 4,
-      bySeverity: { critical: 2, high: 1, medium: 0, low: 0, unknown: 1 },
-      byCategory: { sast: 1, secret: 1, dependency: 2 },
+      total: 2,
+      bySeverity: { critical: 2, high: 0, medium: 0, low: 0, unknown: 0 },
+      byCategory: { sast: 1, secret: 1 },
       incomplete: false,
       truncated: false,
-      totalFound: 4,
+      totalFound: 2,
     });
-    assert.deepEqual(h.computePosture(summary, 'local'), { complete: true, score: 34, grade: 'F', status: 'action', label: 'Action needed', scope: 'local' });
-    assert.deepEqual(h.computePosture(h.summarizeFindings([]), 'full'), { complete: true, score: 100, grade: 'A', status: 'clean', label: 'Clean for scanned scope', scope: 'full' });
-    const partial = h.computePosture(h.summarizeFindings(all, { incomplete: true }), 'local');
-    assert.deepEqual(partial, { complete: false, score: null, grade: null, status: 'incomplete', label: 'Incomplete scan', scope: 'local' });
+    assert.deepEqual(h.computePosture(summary), { complete: true, score: 50, grade: 'D', status: 'action', label: 'Action needed' });
+    assert.deepEqual(h.computePosture(h.summarizeFindings([])), { complete: true, score: 100, grade: 'A', status: 'clean', label: 'Clean for scanned scope' });
+    const partial = h.computePosture(h.summarizeFindings(all, { incomplete: true }));
+    assert.deepEqual(partial, { complete: false, score: null, grade: null, status: 'incomplete', label: 'Incomplete scan' });
     const fake = (severity, n) => h.summarizeFindings(Array.from({ length: n }, () => ({ severity, category: 'sast' })));
     assert.equal(h.computePosture(fake('low', 4)).score, 96);
     assert.equal(h.computePosture(fake('low', 4)).grade, 'A');
@@ -262,7 +202,7 @@ async function checkAsync(name, fn) {
     fs.writeFileSync(path.join(dir, 'installed.json'), JSON.stringify({ schemaVersion: 1, tool: id, version: t.version, asset: asset.file, url: asset.url, sha256: asset.sha256, platform: pk }));
     return exe;
   }
-  const probeOutput = { foxguard: 'foxguard 0.14.2\n', gitleaks: '8.30.1\n', 'osv-scanner': 'osv-scanner version: 2.8.1\ncommit: abc\n' };
+  const probeOutput = { foxguard: 'foxguard 0.14.2\n', gitleaks: '8.30.1\n' };
   function probeRun(overrides = {}) {
     const calls = [];
     const run = (program, args) => {
@@ -287,7 +227,7 @@ async function checkAsync(name, fn) {
       const managedExe = writeManaged(dataDir, 'gitleaks');
       // gitleaks managed binary reports the wrong version -> falls back to PATH
       const run = probeRun({ gitleaks: (program) => ({ status: 0, stdout: String(program) === managedExe ? '7.0.0\n' : '8.30.1\n', stderr: '' }) });
-      const lookup = (id) => id === 'gitleaks' ? '/usr/bin/gitleaks' : id === 'osv-scanner' ? '/usr/bin/osv-scanner' : null;
+      const lookup = (id) => id === 'gitleaks' ? '/usr/bin/gitleaks' : null;
       const res = h.getStatuses({ dataDir, platform: 'win32', arch: 'x64', runImpl: run, lookupPath: lookup });
       assert.equal(res.ok, true);
       assert.equal(res.platform, 'win32-x64');
@@ -303,10 +243,8 @@ async function checkAsync(name, fn) {
       assert.equal(byId.gitleaks.status, 'ready');
       assert.equal(byId.gitleaks.source, 'path');
       assert.equal(byId.gitleaks.pinned, true);
-      assert.equal(byId['osv-scanner'].status, 'ready');
-      assert.equal(byId['osv-scanner'].source, 'path');
-      assert.equal(byId['osv-scanner'].network, true);
-      assert.equal(byId['osv-scanner'].downloadUrl, 'https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_windows_amd64.exe');
+      assert.equal(byId['osv-scanner'], undefined);
+      assert.equal(res.tools.length, 2);
       for (const t of res.tools) {
         assert.equal(t.platformSupported, true);
         assert.match(t.sha256, /^[0-9a-f]{64}$/);
@@ -325,7 +263,7 @@ async function checkAsync(name, fn) {
       assert.equal(byId.foxguard.available, false);
       assert.match(byId.foxguard.note, /expects 0\.14\.x/);
       assert.equal(byId.gitleaks.status, 'missing');
-      assert.equal(byId['osv-scanner'].status, 'missing');
+      assert.equal(byId['osv-scanner'], undefined);
       assert.equal(h.getStatuses({ dataDir, platform: 'aix', arch: 'ppc64', runImpl: run, lookupPath: () => null }).tools.every(t => t.status === 'unsupported'), true);
     } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
   });
@@ -383,62 +321,59 @@ async function checkAsync(name, fn) {
   });
 
   // ---------- scanWorkspace ----------
-  function scanRun(workspaceModifier) {
+  function scanRun(gitleaksOverride) {
     const run = (program, args) => {
       const base = path.basename(String(program)).toLowerCase().replace(/\.exe$/, '');
       if (args.includes('--format') && args.includes('json') && args.includes('--severity')) {
         return { status: 1, stdout: readFixture('foxguard-native-report-v1.json'), stderr: '' };
       }
       if (args[0] === 'dir' && args.includes('--report-path')) {
+        if (gitleaksOverride) return gitleaksOverride(program, args);
         const report = args[args.indexOf('--report-path') + 1];
         fs.writeFileSync(report, readFixture('gitleaks-report.json'));
         return { status: 1, stdout: '', stderr: '' };
       }
-      if (args[0] === 'scan' && args[1] === 'source') {
-        return workspaceModifier ? workspaceModifier(program, args) : { status: 0, stdout: readFixture('osv-results.json'), stderr: '' };
-      }
       if (base === 'foxguard') return { status: 0, stdout: probeOutput.foxguard, stderr: '' };
       if (base === 'gitleaks') return { status: 0, stdout: probeOutput.gitleaks, stderr: '' };
-      if (base === 'osv-scanner') return { status: 0, stdout: probeOutput['osv-scanner'], stderr: '' };
       return { status: 1, stdout: '', stderr: 'unexpected' };
     };
     return run;
   }
 
-  await checkAsync('scanWorkspace local and full scopes with mocked scanners', async () => {
+  await checkAsync('scanWorkspace runs both pinned offline scanners with mocked scanners', async () => {
     const dataDir = tempDir('ws-sec-scan-');
     const workspace = tempDir('ws-sec-ws-');
     try {
       writeManaged(dataDir, 'foxguard');
       writeManaged(dataDir, 'gitleaks');
       const run = scanRun();
-      const local = await h.scanWorkspace({ dataDir, workspace, scope: 'local', platform: 'win32', arch: 'x64', runImpl: run, lookupPath: () => null });
-      assert.equal(local.ok, true);
-      assert.equal(local.scope, 'local');
-      assert.deepEqual(local.requestedTools, ['foxguard', 'gitleaks']);
-      assert.equal(local.tools.length, 2);
-      assert.ok(local.tools.every(r => r.status === 'ok' && r.source === 'managed'));
-      assert.equal(local.findings.length, 2);
-      assert.deepEqual(local.summary.bySeverity, { critical: 2, high: 0, medium: 0, low: 0, unknown: 0 });
-      assert.equal(local.summary.incomplete, false);
-      assert.equal(local.posture.score, 50);
-      assert.equal(local.posture.grade, 'D');
-      assert.equal(local.posture.status, 'action');
-      assert.match(local.scanId, /^[0-9a-f-]{36}$/);
-      assert.ok(Date.parse(local.endedAt) >= Date.parse(local.startedAt));
-
-      writeManaged(dataDir, 'osv-scanner');
-      const full = await h.scanWorkspace({ dataDir, workspace, scope: 'full', platform: 'win32', arch: 'x64', runImpl: run, lookupPath: () => null });
-      assert.equal(full.ok, true);
-      assert.equal(full.findings.length, 4);
-      assert.deepEqual(full.summary.byCategory, { sast: 1, secret: 1, dependency: 2 });
-      assert.equal(full.posture.score, 34);
-      assert.equal(full.posture.grade, 'F');
-      assert.ok(!JSON.stringify(full).includes('a secret'));
-      const pathText = full.tools.map(r => r.name + ':' + r.status + ':' + r.version).join(',');
-      assert.equal(pathText, 'Foxguard:ok:0.14.2,Gitleaks:ok:8.30.1,OSV-Scanner:ok:2.8.1');
+      const scan = await h.scanWorkspace({ dataDir, workspace, platform: 'win32', arch: 'x64', runImpl: run, lookupPath: () => null });
+      assert.equal(scan.ok, true);
+      assert.equal(scan.scope, undefined);
+      assert.deepEqual(scan.requestedTools, ['foxguard', 'gitleaks']);
+      assert.equal(scan.tools.length, 2);
+      assert.ok(scan.tools.every(r => r.status === 'ok' && r.source === 'managed'));
+      assert.equal(scan.findings.length, 2);
+      assert.deepEqual(scan.summary.bySeverity, { critical: 2, high: 0, medium: 0, low: 0, unknown: 0 });
+      assert.deepEqual(scan.summary.byCategory, { sast: 1, secret: 1 });
+      assert.equal(scan.summary.incomplete, false);
+      assert.equal(scan.posture.score, 50);
+      assert.equal(scan.posture.grade, 'D');
+      assert.equal(scan.posture.status, 'action');
+      assert.equal(scan.posture.scope, undefined);
+      assert.match(scan.scanId, /^[0-9a-f-]{36}$/);
+      assert.ok(Date.parse(scan.endedAt) >= Date.parse(scan.startedAt));
+      assert.ok(!JSON.stringify(scan).includes('a secret'));
+      const pathText = scan.tools.map(r => r.name + ':' + r.status + ':' + r.version).join(',');
+      assert.equal(pathText, 'Foxguard:ok:0.14.2,Gitleaks:ok:8.30.1');
       assert.deepEqual(fs.readdirSync(workspace), [], 'the scan must never write into the workspace');
       assert.deepEqual(fs.readdirSync(path.join(dataDir, 'security-tools', 'tmp')), [], 'temporary scan reports are removed');
+
+      // a legacy scope argument is ignored: scanners are always foxguard + gitleaks
+      const legacy = await h.scanWorkspace({ dataDir, workspace, scope: 'full', platform: 'win32', arch: 'x64', runImpl: run, lookupPath: () => null });
+      assert.deepEqual(legacy.requestedTools, ['foxguard', 'gitleaks']);
+      assert.equal(legacy.tools.length, 2);
+      assert.equal(legacy.scope, undefined);
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
       fs.rmSync(workspace, { recursive: true, force: true });
@@ -450,7 +385,7 @@ async function checkAsync(name, fn) {
     const workspace = tempDir('ws-sec-ws-');
     try {
       writeManaged(dataDir, 'foxguard');
-      const missing = await h.scanWorkspace({ dataDir, workspace, scope: 'local', platform: 'win32', arch: 'x64', runImpl: scanRun(), lookupPath: () => null });
+      const missing = await h.scanWorkspace({ dataDir, workspace, platform: 'win32', arch: 'x64', runImpl: scanRun(), lookupPath: () => null });
       assert.equal(missing.ok, true);
       assert.equal(missing.summary.incomplete, true);
       assert.equal(missing.posture.complete, false);
@@ -464,29 +399,18 @@ async function checkAsync(name, fn) {
       assert.equal(missing.findings.length, 1, 'findings from the scanner that ran are still returned');
 
       writeManaged(dataDir, 'gitleaks');
-      writeManaged(dataDir, 'osv-scanner');
       const failing = await h.scanWorkspace({
-        dataDir, workspace, scope: 'full', platform: 'win32', arch: 'x64', lookupPath: () => null,
+        dataDir, workspace, platform: 'win32', arch: 'x64', lookupPath: () => null,
         runImpl: scanRun(() => ({ status: 2, stdout: '', stderr: 'network unreachable' })),
       });
       assert.equal(failing.ok, true);
       assert.equal(failing.summary.incomplete, true);
       assert.equal(failing.posture.score, null);
-      const osvRun = failing.tools.find(r => r.id === 'osv-scanner');
-      assert.equal(osvRun.status, 'error');
-      assert.match(osvRun.error, /exit 2: network unreachable/);
-      assert.equal(failing.findings.length, 2);
-
-      const blocked = await h.scanWorkspace({
-        dataDir, workspace, scope: 'full', platform: 'win32', arch: 'x64', lookupPath: () => null,
-        runImpl: scanRun(() => ({ status: 127, stdout: '', stderr: '<html><body>\n<p>403 Forbidden</p>\n</body></html>' })),
-      });
-      const blockedRun = blocked.tools.find(r => r.id === 'osv-scanner');
-      assert.equal(blockedRun.status, 'error');
-      assert.equal(blockedRun.error, 'OSV-Scanner could not reach api.osv.dev (exit 127). Check network access or use Local scope.');
-      assert.equal(blocked.summary.incomplete, true);
-      assert.equal(blocked.posture.score, null);
-      assert.equal(blocked.findings.length, 2, 'local scanner results still come back when the advisory lookup fails');
+      const gitleaksRun = failing.tools.find(r => r.id === 'gitleaks');
+      assert.equal(gitleaksRun.status, 'error');
+      assert.match(gitleaksRun.error, /Gitleaks scan failed \(exit 2: network unreachable\)/);
+      assert.equal(failing.findings.length, 1, 'results from the scanner that finished are still returned');
+      assert.equal(failing.tools.length, 2);
     } finally {
       fs.rmSync(dataDir, { recursive: true, force: true });
       fs.rmSync(workspace, { recursive: true, force: true });
@@ -501,9 +425,10 @@ async function checkAsync(name, fn) {
       assert.equal(bad.code, 'invalid_workspace');
       assert.equal((await h.main(['bogus'])).code, 'invalid_args');
       assert.equal((await h.main(['scan', '--data-dir', dataDir])).code, 'invalid_args');
+      assert.equal((await h.main(['install', '--tool', 'osv-scanner', '--data-dir', dataDir])).code, 'unknown_tool');
       const status = await h.main(['status', '--data-dir', dataDir, '--platform', 'aix', '--arch', 'ppc64']);
       assert.equal(status.ok, true);
-      assert.equal(status.tools.length, 3);
+      assert.equal(status.tools.length, 2);
       assert.equal(status.platform, 'aix-ppc64');
     } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
   });
@@ -596,7 +521,6 @@ async function checkAsync(name, fn) {
   const PINS = {
     foxguard: { name: 'Foxguard', role: 'SAST', category: 'sast', license: 'Apache-2.0', version: '0.14.2', sizeMB: 53.3, network: false, file: 'foxguard-windows-x86_64.exe', repo: '0sec-labs/foxguard', sha: '83b1512b6e22463055cf45d16620578ac41f02a090f912069d9d4223ae517949' },
     gitleaks: { name: 'Gitleaks', role: 'Secrets', category: 'secret', license: 'MIT', version: '8.30.1', sizeMB: 8, network: false, file: 'gitleaks_8.30.1_windows_x64.zip', repo: 'gitleaks/gitleaks', sha: 'd29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e' },
-    'osv-scanner': { name: 'OSV-Scanner', role: 'Dependencies', category: 'dependency', license: 'Apache-2.0', version: '2.8.1', sizeMB: 61.2, network: true, file: 'osv-scanner_windows_amd64.exe', repo: 'google/osv-scanner', sha: 'aa70d283726977941ff7a0f227601f763b359b68d81f24e8514e7fe7b90809af' },
   };
   function toolList(ready) {
     return Object.entries(PINS).map(([id, p]) => {
@@ -617,34 +541,24 @@ async function checkAsync(name, fn) {
   function mkFinding(i, category, severity, extra = {}) {
     const f = {
       id: 'f' + i, category, severity,
-      tool: category === 'sast' ? 'foxguard' : category === 'secret' ? 'gitleaks' : 'osv-scanner',
-      ruleId: (category === 'sast' ? 'js/taint-command-injection' : category === 'secret' ? 'generic-api-key' : 'GHSA-m5pq-gvj9-9vr8') + '-' + i,
-      title: category === 'sast' ? SAST_TITLE + ' #' + i : category === 'secret' ? 'Potential secret detected by rule generic-api-key-' + i : 'Prototype pollution in ' + (extra.pkgName || 'left-pad') + ' #' + i,
-      message: category === 'sast' ? SAST_TITLE : category === 'secret' ? 'A value matching this secret rule was detected. The matched value is redacted by Gitleaks and is never included in this report or shown in the panel.' : 'Prototype pollution in ' + (extra.pkgName || 'left-pad'),
-      path: category === 'dependency' ? 'package-lock.json' : 'src/file-' + i + (category === 'secret' ? '.py' : '.js'),
-      line: category === 'dependency' ? null : 10 + i,
-      column: category === 'dependency' ? null : 2,
-      severitySource: category === 'sast' ? 'Foxguard rule severity' : category === 'secret' ? 'Plugin policy: exposed credentials are rated Critical' : severity === 'unknown' ? 'No severity in OSV advisory data' : 'OSV advisory severity',
+      tool: category === 'sast' ? 'foxguard' : 'gitleaks',
+      ruleId: (category === 'sast' ? 'js/taint-command-injection' : 'generic-api-key') + '-' + i,
+      title: category === 'sast' ? SAST_TITLE + ' #' + i : 'Potential secret detected by rule generic-api-key-' + i,
+      message: category === 'sast' ? SAST_TITLE : 'A value matching this secret rule was detected. The matched value is redacted by Gitleaks and is never included in this report or shown in the panel.',
+      path: 'src/file-' + i + (category === 'secret' ? '.py' : '.js'),
+      line: 10 + i,
+      column: 2,
+      severitySource: category === 'sast' ? 'Foxguard rule severity' : 'Plugin policy: exposed credentials are rated Critical',
       tags: [],
     };
     if (category === 'sast') Object.assign(f, { evidence: 'exec(request.query.cmd) #' + i, remediation: 'Use an allowlist and execFile with argument arrays', cwe: ['CWE-78'], confidence: 0.91, context: [{ label: 'Source', text: 'HTTP query parameter · line 8' }, { label: 'Sink', text: 'child_process.exec · line 10' }], tags: ['security', 'injection'] });
     if (category === 'secret') Object.assign(f, { remediation: 'Rotate or revoke the exposed credential, remove it from the codebase, and purge it from version history if it was committed.' });
-    if (category === 'dependency') Object.assign(f, {
-      package: { name: (extra.pkgName || 'left-pad'), version: (extra.pkgVersion || '1.0.0'), ecosystem: 'npm', fixedVersion: (extra.fixed || '1.0.2'), fixedVersions: [(extra.fixed || '1.0.2')], manifest: 'package-lock.json' },
-      aliases: ['CVE-2026-0001', 'RUSTSEC-2022-0013'],
-      references: ['https://osv.dev/vulnerability/GHSA-m5pq-gvj9-9vr8-' + i, 'https://github.com/advisories/GHSA-m5pq'],
-      cwe: ['CWE-400'],
-      details: 'Detailed advisory text for finding ' + i + '.',
-      remediation: 'Upgrade ' + (extra.pkgName || 'left-pad') + ' to ' + (extra.fixed || '1.0.2') + ' or later, then refresh the lockfile.',
-      line: null, column: null,
-    });
     return Object.assign(f, extra.override || {});
   }
   function buildScan(spec) {
     const findings = spec.findings || [];
-    const scope = spec.scope || 'full';
     const bySeverity = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 };
-    const byCategory = { sast: 0, secret: 0, dependency: 0 };
+    const byCategory = { sast: 0, secret: 0 };
     for (const f of findings) { bySeverity[f.severity]++; byCategory[f.category]++; }
     const incomplete = !!spec.incomplete;
     const weights = { critical: 25, high: 12, medium: 4, low: 1, unknown: 4 };
@@ -661,14 +575,13 @@ async function checkAsync(name, fn) {
       { id: 'foxguard', name: 'Foxguard', role: 'sast', status: 'ok', version: '0.14.2', source: 'managed', durationMs: 850, findingCount: byCategory.sast, error: null },
       { id: 'gitleaks', name: 'Gitleaks', role: 'secret', status: spec.gitleaksMissing ? 'missing' : 'ok', version: '8.30.1', source: spec.gitleaksMissing ? 'none' : 'managed', durationMs: 120, findingCount: byCategory.secret, error: spec.gitleaksMissing ? 'Scanner is not installed.' : null },
     ];
-    if (scope === 'full') runs.push({ id: 'osv-scanner', name: 'OSV-Scanner', role: 'dependency', status: 'ok', version: '2.8.1', source: 'managed', durationMs: 2100, findingCount: byCategory.dependency, error: null });
     return {
-      ok: true, schemaVersion: 1, scanId: spec.id || ('scan-' + Math.random().toString(16).slice(2)), workspace: spec.workspace || 'test-root', scope,
-      requestedTools: scope === 'full' ? ['foxguard', 'gitleaks', 'osv-scanner'] : ['foxguard', 'gitleaks'],
+      ok: true, schemaVersion: 1, scanId: spec.id || ('scan-' + Math.random().toString(16).slice(2)), workspace: spec.workspace || 'test-root',
+      requestedTools: ['foxguard', 'gitleaks'],
       startedAt: '2027-01-01T10:00:00.000Z', endedAt: '2027-01-01T10:00:03.000Z', durationMs: 3050,
       tools: runs,
       summary: { total: findings.length, bySeverity, byCategory, incomplete, truncated: !!spec.truncated, totalFound: findings.length },
-      posture: { complete: !incomplete, score: incomplete ? null : score, grade: incomplete ? null : grade, status, label, scope },
+      posture: { complete: !incomplete, score: incomplete ? null : score, grade: incomplete ? null : grade, status, label },
       findings,
     };
   }
@@ -678,8 +591,6 @@ async function checkAsync(name, fn) {
     mkFinding(2, 'sast', 'high', { override: { path: 'src/util.js', line: 5 } }),
     mkFinding(3, 'sast', 'medium', { override: { path: 'src/render.js', line: 7 } }),
     mkFinding(4, 'sast', 'medium', { override: { path: 'src/db.js', line: 9 } }),
-    mkFinding(5, 'dependency', 'unknown'),
-    mkFinding(6, 'dependency', 'high', { pkgName: 'minimist', pkgVersion: '0.0.8', fixed: '0.2.4' }),
   ];
   for (let i = 7; i < 30; i++) scanAFindings.push(mkFinding(i, 'sast', 'low', { override: { path: 'src/low-' + String(i).padStart(2, '0') + '.js', line: i } }));
   scanAFindings.reverse();
@@ -741,15 +652,15 @@ async function checkAsync(name, fn) {
     assert.deepEqual(calls.map(c => c.cmd), ['status'], 'opening the panel must never scan or install');
     assert.equal(calls[0].program, 'node');
     assert.equal(calls[0].timeout, 45);
-    assert.deepEqual(Array.from(calls[0].args.slice(0, 2)), ['/tmp/ws/workspace-security-helper-0.1.0/scripts/workspace-security.mjs', 'status']);
+    assert.deepEqual(Array.from(calls[0].args.slice(0, 2)), ['/tmp/ws/workspace-security-helper-0.2.0/scripts/workspace-security.mjs', 'status']);
     assert.deepEqual(Array.from(calls[0].args.slice(-2)), ['--data-dir', '/data/ws-security']);
     assert.equal(app.ctl.writes.length, 1);
-    assert.equal(app.ctl.writes[0].name, 'workspace-security-helper-0.1.0/scripts/workspace-security.mjs');
+    assert.equal(app.ctl.writes[0].name, 'workspace-security-helper-0.2.0/scripts/workspace-security.mjs');
     assert.equal(app.ctl.writes[0].src, require(path.join(pluginDir, 'helper-source.js')));
     assert.deepEqual(JSON.parse(JSON.stringify(app.ctl.writes[0].opts)), { temp: true, createDirs: true });
     assert.ok(badgeTexts(nodes).includes('No scan yet'));
     assert.equal(byKey(nodes, 'security-tabs').props.value, 'overview');
-    assert.deepEqual(Array.from(byKey(nodes, 'security-tabs').props.items, x => x.label), ['Overview', 'Code', 'Secrets', 'Deps', 'Suggestions', 'Tools (3 to install)']);
+    assert.deepEqual(Array.from(byKey(nodes, 'security-tabs').props.items, x => x.label), ['Overview', 'Code', 'Secrets', 'Suggestions', 'Tools (2 to install)']);
     assert.equal(nodes.some(x => x.props && typeof x.props.key === 'string' && x.props.key.startsWith('chip-')), false, 'tool status chips are not on the Overview tab');
     assert.equal(badgeTexts(nodes).some(t => /not installed/.test(t)), false, 'installed prerequisite status stays out of the main page');
     const placeholder = textOf(nodes);
@@ -770,11 +681,11 @@ async function checkAsync(name, fn) {
       assert.equal(byKey(nodes, 'install-' + id).props.disabled, false);
       assert.equal(byKey(nodes, 'install-' + id).props.label.includes(PINS[id].name + ' v' + PINS[id].version), true);
     }
-    assert.equal(badgeTexts(nodes).filter(t => t === 'Not installed').length, 3);
+    assert.equal(badgeTexts(nodes).filter(t => t === 'Not installed').length, 2);
     assert.ok(textOf(nodes).includes('Apache-2.0 · 53.3 MB · offline'));
     assert.ok(textOf(nodes).includes('MIT · 8 MB · offline'));
-    assert.ok(textOf(nodes).includes('Apache-2.0 · 61.2 MB · online lookup'));
-    assert.equal(btn(nodes, 'Install all (122.5 MB)').props.disabled, false);
+    assert.ok(!textOf(nodes).includes('online lookup'));
+    assert.equal(btn(nodes, 'Install all (61.3 MB)').props.disabled, false);
     assert.equal(byKey(nodes, 'security-privacy').props.open, false);
     assert.equal(flatten(byKey(nodes, 'security-privacy')).length, 1, 'privacy details stay behind the toggle');
 
@@ -800,7 +711,7 @@ async function checkAsync(name, fn) {
     assert.equal(app.ctl.calls.filter(c => c.cmd === 'install').length, 0);
 
     // install all: batch confirmation lists every URL and checksum
-    btn(nodes, 'Install all (122.5 MB)').props.onPress();
+    btn(nodes, 'Install all (61.3 MB)').props.onPress();
     nodes = app.nodes();
     confirm = byKey(nodes, 'install-confirm');
     cflat = flatten(confirm);
@@ -809,11 +720,11 @@ async function checkAsync(name, fn) {
       assert.ok(ctext.includes(pinUrl(id)), id + ' url in confirmation');
       assert.ok(cflat.some(x => x.text === PINS[id].sha), id + ' full sha256 in confirmation');
     }
-    assert.ok(badgeTexts(cflat).includes('≈ 122.5 MB'));
+    assert.ok(badgeTexts(cflat).includes('≈ 61.3 MB'));
     btn(nodes, 'Download & install').props.onPress();
     await app.settle();
     nodes = app.nodes();
-    assert.ok(textOf(nodes).includes('Installing Foxguard, Gitleaks and OSV-Scanner…'));
+    assert.ok(textOf(nodes).includes('Installing Foxguard and Gitleaks…'));
     assert.ok(byKey(nodes, 'install-progress'));
     assert.equal(byKey(nodes, 'tools-recheck').props.disabled, true);
     const installCalls = app.ctl.calls.filter(c => c.cmd === 'install');
@@ -829,14 +740,14 @@ async function checkAsync(name, fn) {
     assert.equal(app.ctl.calls.filter(c => c.cmd === 'install').length, 1, 'a failed install stops the batch');
     assert.equal(app.ctl.calls.filter(c => c.cmd === 'status').length, 2, 'status is rechecked after an install attempt');
     assert.equal(byKey(nodes, 'installing'), undefined);
-    assert.equal(badgeTexts(nodes).filter(t => t === 'Not installed').length, 3);
+    assert.equal(badgeTexts(nodes).filter(t => t === 'Not installed').length, 2);
 
-    // retry succeeds for all three
-    btn(nodes, 'Install all (122.5 MB)').props.onPress();
+    // retry succeeds for both
+    btn(nodes, 'Install all (61.3 MB)').props.onPress();
     nodes = app.nodes();
     btn(nodes, 'Download & install').props.onPress();
     await app.settle();
-    for (const id of ['foxguard', 'gitleaks', 'osv-scanner']) {
+    for (const id of ['foxguard', 'gitleaks']) {
       const item = installResolvers.shift();
       assert.ok(item, 'pending install for ' + id);
       assert.equal(item.id, id);
@@ -847,11 +758,11 @@ async function checkAsync(name, fn) {
     await app.settle();
     nodes = app.nodes();
     assert.equal(app.ctl.calls.filter(c => c.cmd === 'status').length, 3);
-    assert.ok(textOf(nodes).includes('Installed Foxguard, Gitleaks and OSV-Scanner. Run a scan when ready.'));
-    assert.equal(badgeTexts(nodes).filter(t => t === 'Ready · pinned').length, 3);
+    assert.ok(textOf(nodes).includes('Installed Foxguard and Gitleaks. Run a scan when ready.'));
+    assert.equal(badgeTexts(nodes).filter(t => t === 'Ready · pinned').length, 2);
     assert.equal(byKey(nodes, 'install-all'), undefined);
     for (const id of Object.keys(PINS)) assert.equal(byKey(nodes, 'install-' + id), undefined);
-    assert.equal(nodes.filter(x => x.type === 'row' && x.children[0] && x.children[0].text === 'Path').length, 3);
+    assert.equal(nodes.filter(x => x.type === 'row' && x.children[0] && x.children[0].text === 'Path').length, 2);
     assert.ok(textOf(nodes).includes('Managed install · pinned v0.14.2 · verified SHA-256 at install'));
 
     // privacy section toggle
@@ -862,7 +773,8 @@ async function checkAsync(name, fn) {
     coll = byKey(nodes, 'security-privacy');
     assert.equal(coll.props.open, true);
     const ptext = textOf(flatten(coll));
-    assert.ok(ptext.includes('which sends package names, versions and ecosystems to api.osv.dev'));
+    assert.ok(ptext.includes('Both scanners run offline.'));
+    assert.ok(!ptext.includes('api.osv.dev') && !ptext.includes('OSV'));
     assert.ok(ptext.includes('Secret values are redacted by Gitleaks (--redact=100)'));
     assert.ok(ptext.includes('Report-only: nothing is edited, auto-fixed, committed, ignored or suppressed'));
     assert.ok(ptext.includes('/data/ws-security'));
@@ -871,23 +783,18 @@ async function checkAsync(name, fn) {
     assert.equal(byKey(nodes, 'security-privacy').props.open, false);
     assert.equal(flatten(byKey(nodes, 'security-privacy')).length, 1);
 
-    // Overview: scope selection and scanning state
+    // Overview: scanning state (offline only, no scope selector)
     byKey(nodes, 'security-tabs').props.onChange({ value: 'overview' });
     nodes = app.nodes();
     assert.equal(byKey(nodes, 'security-tabs').props.value, 'overview');
     assert.ok(textOf(nodes).includes('How a scan works'));
-    assert.equal(byKey(nodes, 'scan-scope').props.value, 'local');
-    assert.ok(textOf(nodes).includes('Dependency advisories are not checked.'));
+    assert.equal(byKey(nodes, 'scan-scope'), undefined, 'no scope selector');
+    assert.ok(textOf(nodes).includes('Runs Foxguard (code) and Gitleaks (secrets) offline. Nothing leaves this machine.'));
     const scanBtn0 = btnK(nodes, 'scan-run');
     assert.equal(scanBtn0.props.text, 'Scan workspace');
     assert.equal(scanBtn0.props.disabled, false);
     assert.equal(scanBtn0.props.loading, false);
-    assert.equal(scanBtn0.props.label.includes('local scope: code and secrets'), true);
-    byKey(nodes, 'scan-scope').props.onChange({ value: 'full' });
-    nodes = app.nodes();
-    assert.equal(byKey(nodes, 'scan-scope').props.value, 'full');
-    assert.ok(textOf(nodes).includes('sends package names and versions to api.osv.dev'));
-    assert.equal(btnK(nodes, 'scan-run').props.label.includes('full scope: code, secrets and dependencies'), true);
+    assert.equal(scanBtn0.props.label.includes('code and secrets, offline'), true);
     btnK(nodes, 'scan-run').props.onPress();
     await app.settle();
     nodes = app.nodes();
@@ -896,43 +803,42 @@ async function checkAsync(name, fn) {
     assert.equal(scanBtn1.props.disabled, true);
     assert.equal(scanBtn1.props.text, 'Scanning…');
     assert.ok(byKey(nodes, 'scan-progress'));
-    assert.ok(textOf(nodes).includes('Running Foxguard and Gitleaks, then querying OSV advisories…'));
+    assert.ok(textOf(nodes).includes('Running Foxguard and Gitleaks locally…'));
     assert.ok(textOf(nodes).includes('Scanning workspace…'));
     assert.equal(byKey(nodes, 'security-rescan').props.disabled, true);
     const scanCall = app.ctl.calls.find(c => c.cmd === 'scan');
-    assert.equal(scanCall.timeout, 600);
-    assert.deepEqual(Array.from(scanCall.args.slice(1)), ['scan', '--workspace', 'test-root', '--scope', 'full', '--data-dir', '/data/ws-security']);
-    scanResolvers.shift().resolve({ ok: true, code: 0, stdout: JSON.stringify(buildScan({ id: 'scan-a', findings: scanAFindings, scope: 'full' })) + '\n', stderr: '' });
+    assert.equal(scanCall.timeout, 360);
+    assert.deepEqual(Array.from(scanCall.args.slice(1)), ['scan', '--workspace', 'test-root', '--data-dir', '/data/ws-security']);
+    scanResolvers.shift().resolve({ ok: true, code: 0, stdout: JSON.stringify(buildScan({ id: 'scan-a', findings: scanAFindings })) + '\n', stderr: '' });
     await app.settle();
     nodes = app.nodes();
 
     // posture summary, ribbon and metadata
     assert.equal(byKey(nodes, 'scan-progress'), undefined);
-    assert.equal(byKey(nodes, 'posture-score').props.text, '4');
+    assert.equal(byKey(nodes, 'posture-score').props.text, '20');
     assert.ok(badgeTexts(nodes).includes('Grade F'));
     assert.ok(badgeTexts(nodes).includes('Action needed'));
-    assert.ok(badgeTexts(nodes).includes('Full scope'));
+    assert.ok(!badgeTexts(nodes).includes('Full scope'));
     assert.ok(byKey(nodes, 'severity-ribbon'));
     assert.ok(byKey(nodes, 'ribbon-critical'));
     assert.equal(byKey(nodes, 'ribbon-critical').props.fill, 'status-danger');
-    for (const t of ['Critical 1', 'High 3', 'Medium 2', 'Low 23', 'Unrated 1']) assert.ok(textOf(nodes).includes(t), 'legend ' + t);
+    for (const t of ['Critical 1', 'High 2', 'Medium 2', 'Low 23']) assert.ok(textOf(nodes).includes(t), 'legend ' + t);
     const summaryText = textOf(nodes);
-    assert.ok(summaryText.includes('3 of 3 scanners ran'));
+    assert.ok(summaryText.includes('2 of 2 scanners ran'));
     assert.match(summaryText, /3\.\d s/);
     assert.ok(summaryText.includes('2027-01-01 10:00'));
     assert.ok(summaryText.includes('Critical or high findings need attention before shipping.'));
     assert.ok(!summaryText.includes('Dependency advisories were not checked in this scan.'));
-    assert.deepEqual(Array.from(byKey(nodes, 'security-tabs').props.items, x => x.label), ['Overview · 30', 'Code (27)', 'Secrets (1)', 'Deps (2)', 'Suggestions (30)', 'Tools']);
+    assert.deepEqual(Array.from(byKey(nodes, 'security-tabs').props.items, x => x.label), ['Overview · 28', 'Code (27)', 'Secrets (1)', 'Suggestions (28)', 'Tools']);
     assert.equal(nodes.some(x => x.props && typeof x.props.key === 'string' && x.props.key.startsWith('chip-')), false, 'no tool status chips after a scan on Overview');
     assert.equal(findingKeys(nodes).length, 0, 'finding cards live in their own tabs');
     assert.equal(byKey(nodes, 'tile-metric-code').props.text, '27');
     assert.equal(byKey(nodes, 'tile-metric-secrets').props.text, '1');
-    assert.equal(byKey(nodes, 'tile-metric-dependencies').props.text, '2');
-    assert.equal(byKey(nodes, 'tile-metric-suggestions').props.text, '30');
+    assert.equal(byKey(nodes, 'tile-metric-dependencies'), undefined, 'no dependency tile');
+    assert.equal(byKey(nodes, 'tile-metric-suggestions').props.text, '28');
     assert.ok(badgeTexts(flatten(byKey(nodes, 'tile-code'))).includes('High'));
     assert.ok(badgeTexts(flatten(byKey(nodes, 'tile-secrets'))).includes('Critical'));
-    assert.ok(badgeTexts(flatten(byKey(nodes, 'tile-dependencies'))).includes('High'));
-    assert.ok(badgeTexts(flatten(byKey(nodes, 'tile-suggestions'))).includes('30 actions'));
+    assert.ok(badgeTexts(flatten(byKey(nodes, 'tile-suggestions'))).includes('28 actions'));
     assert.ok(textOf(flatten(byKey(nodes, 'tile-code'))).includes('27 findings · highest High'));
     assert.ok(textOf(flatten(byKey(nodes, 'tile-suggestions'))).includes('Grouped fixes derived from these findings.'));
 
@@ -1010,29 +916,8 @@ async function checkAsync(name, fn) {
     nodes = app.nodes();
     assert.equal(byKey(nodes, 'details-f0'), undefined);
 
-    // Dependencies tab: advisories and package details
-    byKey(nodes, 'security-tabs').props.onChange({ value: 'dependencies' });
-    nodes = app.nodes();
-    assert.equal(byKey(nodes, 'findings-severity').props.value, 'all');
-    assert.deepEqual(Array.from(byKey(nodes, 'findings-severity').props.items, x => x.label), ['All', 'High', 'Unrated']);
-    assert.deepEqual(findingKeys(nodes), ['f6', 'f5']);
-    assert.ok(textOf(flatten(byKey(nodes, 'finding-f6'))).includes('minimist@0.0.8 → 0.2.4'));
-    assert.ok(textOf(flatten(byKey(nodes, 'finding-f5'))).includes('left-pad@1.0.0 → 1.0.2'));
-    byKey(nodes, 'findings-severity').props.onChange({ value: 'high' });
-    nodes = app.nodes();
-    assert.deepEqual(findingKeys(nodes), ['f6']);
-    nodes.find(x => x.type === 'button' && x.props.key === 'toggle-f6').props.onPress();
-    nodes = app.nodes();
-    let dflatDep = flatten(byKey(nodes, 'details-f6'));
-    assert.equal(kvValue(dflatDep, 'Package'), 'minimist@0.0.8 · npm');
-    assert.equal(kvValue(dflatDep, 'Fixed in'), '0.2.4');
-    assert.equal(kvValue(dflatDep, 'Manifest'), 'package-lock.json');
-    assert.ok(kvValue(dflatDep, 'Aliases').includes('CVE-2026-0001'));
-    assert.ok(kvValue(dflatDep, 'References').includes('https://osv.dev/vulnerability/GHSA-m5pq-gvj9-9vr8-6'));
-    assert.equal(kvValue(dflatDep, 'CWE'), 'CWE-400');
-    assert.match(kvValue(dflatDep, 'Fix'), /Upgrade minimist to 0\.2\.4/);
-    assert.equal(kvValue(dflatDep, 'Severity'), 'High · OSV advisory severity');
-    assert.equal(kvValue(dflatDep, 'Tool'), 'osv-scanner 2.8.1 · managed');
+    // no Dependencies tab exists any more
+    assert.equal(byKey(nodes, 'security-tabs').props.items.some(x => x.id === 'dependencies'), false);
 
     // Suggestions tab: grouped fixes, pagination and jump to findings
     byKey(nodes, 'security-tabs').props.onChange({ value: 'suggestions' });
@@ -1047,20 +932,17 @@ async function checkAsync(name, fn) {
     assert.ok(sug1.includes(SAST_TITLE + ' #1'));
     assert.ok(sug1.includes('Use an allowlist and execFile with argument arrays'));
     assert.ok(sug1.includes('src/app.js:12'));
-    const sug3 = textOf(flatten(byKey(nodes, 'suggestion-3')));
-    assert.ok(sug3.includes('Upgrade minimist 0.0.8 to 0.2.4 or later'));
-    assert.ok(sug3.includes('minimist@0.0.8 → 0.2.4'));
-    assert.ok(sug3.includes('GHSA-m5pq-gvj9-9vr8-6'));
-    assert.ok(textOf(nodes).includes('Showing 10 of 30'));
+    assert.ok(!textOf(nodes).includes('Upgrade minimist') && !textOf(nodes).includes('GHSA-'));
+    assert.ok(textOf(nodes).includes('Showing 10 of 28'));
     const suggestionCards = ns => ns.filter(x => x.props && typeof x.props.key === 'string' && /^suggestion-\d+$/.test(x.props.key)).length;
     assert.equal(suggestionCards(nodes), 10);
     btn(nodes, 'Show more', 'Show more suggestions').props.onPress();
     nodes = app.nodes();
-    assert.ok(textOf(nodes).includes('Showing 20 of 30'));
+    assert.ok(textOf(nodes).includes('Showing 20 of 28'));
     assert.equal(suggestionCards(nodes), 20);
     btn(nodes, 'Show more', 'Show more suggestions').props.onPress();
     nodes = app.nodes();
-    assert.equal(suggestionCards(nodes), 30);
+    assert.equal(suggestionCards(nodes), 28);
     assert.equal(byKey(nodes, 'show-more-suggestions'), undefined);
     byKey(nodes, 'suggestion-open-1').props.onPress();
     nodes = app.nodes();
@@ -1073,7 +955,7 @@ async function checkAsync(name, fn) {
     assert.ok(ind);
     assert.equal(ind.props.role, 'button');
     assert.equal(ind.props.label, 'Open Workspace Security results');
-    assert.equal(ind.props.help, 'Workspace security: 30 findings. Open results');
+    assert.equal(ind.props.help, 'Workspace security: 28 findings. Open results');
     const indFlat = flatten(ind);
     assert.ok(indFlat.some(x => x.text === '1 critical'));
     assert.equal(indFlat.find(x => x.type === 'icon').props.color, 'status-danger');
@@ -1083,7 +965,7 @@ async function checkAsync(name, fn) {
     // failed rescan from Overview keeps the last successful scan and labels it stale
     byKey(nodes, 'security-tabs').props.onChange({ value: 'overview' });
     nodes = app.nodes();
-    assert.equal(byKey(nodes, 'posture-score').props.text, '4');
+    assert.equal(byKey(nodes, 'posture-score').props.text, '20');
     btnK(nodes, 'scan-run').props.onPress();
     await app.settle();
     scanResolvers.shift().resolve({ ok: true, code: 0, stdout: JSON.stringify({ ok: false, code: 'internal_error', error: 'Scanner crashed hard' }) });
@@ -1095,28 +977,27 @@ async function checkAsync(name, fn) {
     assert.ok(staleText.includes('Latest scan failed'));
     assert.ok(staleText.includes('Scanner crashed hard'));
     assert.ok(staleText.includes('Showing the last successful scan from 2027-01-01 10:00.'));
-    assert.equal(byKey(nodes, 'posture-score').props.text, '4', 'previous posture stays visible');
+    assert.equal(byKey(nodes, 'posture-score').props.text, '20', 'previous posture stays visible');
     assert.equal(byKey(nodes, 'tile-metric-code').props.text, '27', 'previous category summary stays visible');
     assert.equal(btnK(nodes, 'scan-run').props.loading, false);
 
     // helper timeout surfaces a clear message
     btnK(nodes, 'scan-run').props.onPress();
     await app.settle();
-    scanResolvers.shift().resolve({ error: 'Timed out after 600s' });
+    scanResolvers.shift().resolve({ error: 'Timed out after 360s' });
     await app.settle();
     nodes = app.nodes();
     stale = byKey(nodes, 'scan-error');
     assert.ok(textOf(flatten(stale)).includes('The security helper timed out. Try again or narrow the workspace.'));
-    assert.equal(byKey(nodes, 'posture-score').props.text, '4');
+    assert.equal(byKey(nodes, 'posture-score').props.text, '20');
 
     // partial scan: score withheld, warning, indicator shows partial
     btnK(nodes, 'scan-run').props.onPress();
     await app.settle();
     const partialFindings = [
       mkFinding(1, 'sast', 'high', { override: { path: 'src/app.js', line: 12, column: 3 } }),
-      mkFinding(6, 'dependency', 'high', { pkgName: 'minimist', pkgVersion: '0.0.8', fixed: '0.2.4' }),
     ];
-    scanResolvers.shift().resolve({ ok: true, code: 0, stdout: JSON.stringify(buildScan({ id: 'scan-c', findings: partialFindings, scope: 'full', incomplete: true, gitleaksMissing: true })) });
+    scanResolvers.shift().resolve({ ok: true, code: 0, stdout: JSON.stringify(buildScan({ id: 'scan-c', findings: partialFindings, incomplete: true, gitleaksMissing: true })) });
     await app.settle();
     nodes = app.nodes();
     assert.equal(byKey(nodes, 'posture-score').props.text, '—');
@@ -1126,15 +1007,15 @@ async function checkAsync(name, fn) {
     assert.ok(partialText.includes('Partial results. Gitleaks (not installed) did not run. Missing scanners are never treated as clean.'));
     assert.ok(partialText.includes('Score withheld: Gitleaks (not installed) did not finish.'));
     assert.equal(byKey(nodes, 'scan-error'), undefined, 'a completed partial scan clears the previous error banner');
-    assert.deepEqual(Array.from(byKey(nodes, 'security-tabs').props.items, x => x.label), ['Overview · 2', 'Code (1)', 'Secrets (0)', 'Deps (1)', 'Suggestions (2)', 'Tools']);
+    assert.deepEqual(Array.from(byKey(nodes, 'security-tabs').props.items, x => x.label), ['Overview · 1', 'Code (1)', 'Secrets (0)', 'Suggestions (1)', 'Tools']);
     assert.equal(byKey(nodes, 'tile-metric-code').props.text, '1');
     assert.equal(byKey(nodes, 'tile-metric-secrets').props.text, '—');
-    assert.equal(byKey(nodes, 'tile-metric-dependencies').props.text, '1');
+    assert.equal(byKey(nodes, 'tile-metric-dependencies'), undefined);
     assert.ok(badgeTexts(flatten(byKey(nodes, 'tile-secrets'))).includes('Did not run'));
     assert.ok(textOf(flatten(byKey(nodes, 'tile-secrets'))).includes('Gitleaks did not finish; the scan is partial.'));
     assert.equal(findingKeys(nodes).length, 0, 'no finding cards on Overview');
     const indPartial = flatten(slot.render(app.view));
-    assert.ok(indPartial.some(x => x.text === 'Partial · 2 high'));
+    assert.ok(indPartial.some(x => x.text === 'Partial · 1 high'));
     assert.equal(indPartial.find(x => x.type === 'icon').props.color, 'status-warning');
 
     // the failed scanner's tab is a partial-scan notice, never an empty/clean state
@@ -1149,11 +1030,7 @@ async function checkAsync(name, fn) {
     assert.ok(badgeTexts(flatten(secretNotice)).includes('Partial scan'));
     assert.equal(byKey(nodes, 'category-empty-secret'), undefined, 'a failed scanner is never shown as clean');
     assert.equal(findingKeys(nodes).length, 0);
-
-    byKey(nodes, 'security-tabs').props.onChange({ value: 'dependencies' });
-    nodes = app.nodes();
-    assert.deepEqual(findingKeys(nodes), ['f6']);
-    assert.equal(byKey(nodes, 'category-notice-dependency'), undefined);
+    assert.equal(byKey(nodes, 'security-tabs').props.items.some(x => x.id === 'dependencies'), false, 'no dependency tab');
 
     byKey(nodes, 'security-tabs').props.onChange({ value: 'suggestions' });
     nodes = app.nodes();
@@ -1167,7 +1044,7 @@ async function checkAsync(name, fn) {
     nodes = app.nodes();
     btnK(nodes, 'scan-run').props.onPress();
     await app.settle();
-    scanResolvers.shift().resolve({ ok: true, code: 0, stdout: JSON.stringify(buildScan({ id: 'scan-d', findings: [], scope: 'full' })) });
+    scanResolvers.shift().resolve({ ok: true, code: 0, stdout: JSON.stringify(buildScan({ id: 'scan-d', findings: [] })) });
     await app.settle();
     nodes = app.nodes();
     assert.equal(byKey(nodes, 'posture-score').props.text, '100');
@@ -1179,12 +1056,12 @@ async function checkAsync(name, fn) {
     const cleanFlat = flatten(clean);
     const cleanText = textOf(cleanFlat);
     assert.ok(cleanText.includes('No findings'));
-    assert.ok(cleanText.includes('The scanners found no issues in the files and lockfiles they checked.'));
+    assert.ok(cleanText.includes('The scanners found no issues in the scanned source files and working tree.'));
     assert.ok(kvValue(cleanFlat, 'Scanned').includes('Foxguard v0.14.2 (sast)'));
     assert.ok(kvValue(cleanFlat, 'Scanned').includes('Gitleaks v8.30.1 (secret)'));
-    assert.ok(kvValue(cleanFlat, 'Scanned').includes('OSV-Scanner v2.8.1 (dependency)'));
+    assert.ok(!kvValue(cleanFlat, 'Scanned').includes('OSV') && !kvValue(cleanFlat, 'Scanned').includes('dependency'));
     assert.equal(kvValue(cleanFlat, 'Not scanned'), undefined);
-    assert.deepEqual(Array.from(byKey(nodes, 'security-tabs').props.items, x => x.label), ['Overview · 0', 'Code (0)', 'Secrets (0)', 'Deps (0)', 'Suggestions (0)', 'Tools']);
+    assert.deepEqual(Array.from(byKey(nodes, 'security-tabs').props.items, x => x.label), ['Overview · 0', 'Code (0)', 'Secrets (0)', 'Suggestions (0)', 'Tools']);
     assert.equal(byKey(nodes, 'tile-metric-code').props.text, '0');
     assert.ok(badgeTexts(flatten(byKey(nodes, 'tile-code'))).includes('None'));
     assert.ok(textOf(flatten(byKey(nodes, 'tile-suggestions'))).includes('Nothing suggested for these findings.'));
@@ -1202,15 +1079,12 @@ async function checkAsync(name, fn) {
     nodes = app.nodes();
     assert.ok(byKey(nodes, 'category-empty-secret'));
     assert.ok(textOf(flatten(byKey(nodes, 'category-empty-secret'))).includes('Gitleaks found no exposed credentials in the working tree.'));
-    byKey(nodes, 'security-tabs').props.onChange({ value: 'dependencies' });
-    nodes = app.nodes();
-    assert.ok(byKey(nodes, 'category-empty-dependency'));
     byKey(nodes, 'security-tabs').props.onChange({ value: 'suggestions' });
     nodes = app.nodes();
     assert.ok(byKey(nodes, 'suggestions-empty'));
     assert.ok(textOf(nodes).includes('No findings in this scan, so there is nothing to act on.'));
 
-    // switching workspace clears results, resets the tab but keeps the scope preference
+    // switching workspace clears results and resets the tab
     byKey(nodes, 'security-tabs').props.onChange({ value: 'overview' });
     const statusCallsBefore = app.ctl.calls.filter(c => c.cmd === 'status').length;
     app.ctl.dir = 'other-root';
@@ -1222,24 +1096,21 @@ async function checkAsync(name, fn) {
     assert.ok(!textOf(nodes).includes('test-root'));
     assert.ok(textOf(nodes).includes('How a scan works'));
     assert.equal(byKey(nodes, 'security-tabs').props.value, 'overview');
-    assert.deepEqual(Array.from(byKey(nodes, 'security-tabs').props.items, x => x.label), ['Overview', 'Code', 'Secrets', 'Deps', 'Suggestions', 'Tools']);
-    assert.equal(byKey(nodes, 'scan-scope').props.value, 'full', 'scope preference survives a workspace change');
+    assert.deepEqual(Array.from(byKey(nodes, 'security-tabs').props.items, x => x.label), ['Overview', 'Code', 'Secrets', 'Suggestions', 'Tools']);
+    assert.equal(byKey(nodes, 'scan-scope'), undefined, 'there is no scope selector');
     assert.equal(byKey(nodes, 'severity-ribbon'), undefined);
     assert.equal(slot.render(app.view), null, 'indicator hides results from another workspace');
     assert.equal(app.ctl.calls.filter(c => c.cmd === 'status').length, statusCallsBefore + 1);
     assert.equal(app.ctl.calls.filter(c => c.cmd === 'scan').length, 5, 'workspace change never starts a scan');
 
-    // Local-scope scan: dependencies are explicitly "not checked", never clean
-    byKey(nodes, 'scan-scope').props.onChange({ value: 'local' });
-    nodes = app.nodes();
-    assert.equal(byKey(nodes, 'scan-scope').props.value, 'local');
+    // scanning the new workspace runs both offline scanners without any scope flag
     btnK(nodes, 'scan-run').props.onPress();
     await app.settle();
-    const localCall = app.ctl.calls.filter(c => c.cmd === 'scan')[5];
-    assert.equal(localCall.timeout, 360);
-    assert.deepEqual(Array.from(localCall.args.slice(1)), ['scan', '--workspace', 'other-root', '--scope', 'local', '--data-dir', '/data/ws-security']);
+    const otherCall = app.ctl.calls.filter(c => c.cmd === 'scan')[5];
+    assert.equal(otherCall.timeout, 360);
+    assert.deepEqual(Array.from(otherCall.args.slice(1)), ['scan', '--workspace', 'other-root', '--data-dir', '/data/ws-security']);
     scanResolvers.shift().resolve({ ok: true, code: 0, stdout: JSON.stringify(buildScan({
-      id: 'scan-e', workspace: 'other-root', scope: 'local',
+      id: 'scan-e', workspace: 'other-root',
       findings: [
         mkFinding(0, 'secret', 'critical', { override: { path: 'src/auth.py', line: 4, column: 1 } }),
         mkFinding(1, 'sast', 'high', { override: { path: 'src/app.js', line: 12, column: 3 } }),
@@ -1249,28 +1120,13 @@ async function checkAsync(name, fn) {
     nodes = app.nodes();
     assert.equal(byKey(nodes, 'posture-score').props.text, '63');
     assert.ok(badgeTexts(nodes).includes('Grade D'));
-    assert.ok(badgeTexts(nodes).includes('Code + secrets'));
-    const localText = textOf(nodes);
-    assert.ok(localText.includes('Code and secrets only. Dependency advisories were not checked in this scan.'));
-    assert.deepEqual(Array.from(byKey(nodes, 'security-tabs').props.items, x => x.label), ['Overview · 2', 'Code (1)', 'Secrets (1)', 'Deps (0)', 'Suggestions (2)', 'Tools']);
-    assert.equal(byKey(nodes, 'tile-metric-dependencies').props.text, '—');
-    assert.ok(badgeTexts(flatten(byKey(nodes, 'tile-dependencies'))).includes('Not checked'));
-    assert.ok(textOf(flatten(byKey(nodes, 'tile-dependencies'))).includes('Not checked in Local scope. Choose Full scope and scan again.'));
-
-    byKey(nodes, 'security-tabs').props.onChange({ value: 'dependencies' });
-    nodes = app.nodes();
-    const depNotice = byKey(nodes, 'category-notice-dependency');
-    assert.ok(depNotice);
-    const depNoticeText = textOf(flatten(depNotice));
-    assert.ok(depNoticeText.includes('Dependencies were not checked'));
-    assert.ok(depNoticeText.includes('This scan used Local scope'));
-    assert.ok(badgeTexts(flatten(depNotice)).includes('Local scope'));
-    assert.equal(byKey(nodes, 'category-empty-dependency'), undefined, 'local scope is not shown as clean for dependencies');
-    assert.equal(findingKeys(nodes).length, 0);
-    btnK(nodes, 'deps-open-overview').props.onPress();
-    nodes = app.nodes();
-    assert.equal(byKey(nodes, 'security-tabs').props.value, 'overview');
-    assert.equal(byKey(nodes, 'scan-scope').props.value, 'local');
+    assert.ok(!badgeTexts(nodes).includes('Full scope'));
+    assert.ok(!badgeTexts(nodes).includes('Local scope'));
+    const otherText = textOf(nodes);
+    assert.ok(!otherText.includes('Dependency advisories were not checked in this scan.'));
+    assert.ok(!otherText.includes('Code and secrets only.'));
+    assert.deepEqual(Array.from(byKey(nodes, 'security-tabs').props.items, x => x.label), ['Overview · 2', 'Code (1)', 'Secrets (1)', 'Suggestions (2)', 'Tools']);
+    assert.equal(byKey(nodes, 'tile-metric-dependencies'), undefined, 'no dependency tile');
   })();
 
   // ---------- MCP tools for the agent ----------
@@ -1302,11 +1158,11 @@ async function checkAsync(name, fn) {
     let res = await tool('workspace_security_status').call({}, { sessionId: 'ses-1' });
     assert.equal(res.ok, true);
     assert.equal(res.platform, 'win32-x64');
-    assert.deepEqual(Array.from(res.tools, t => t.id), ['foxguard', 'gitleaks', 'osv-scanner']);
-    assert.equal(res.ready.local, false);
-    assert.equal(res.ready.full, false);
-    assert.deepEqual(Array.from(res.missing.local), ['foxguard', 'gitleaks']);
-    assert.deepEqual(Array.from(res.missing.full), ['foxguard', 'gitleaks', 'osv-scanner']);
+    assert.deepEqual(Array.from(res.tools, t => t.id), ['foxguard', 'gitleaks']);
+    assert.equal(res.ready, false);
+    assert.deepEqual(Array.from(res.missing), ['foxguard', 'gitleaks']);
+    assert.equal(res.scope, undefined);
+    assert.equal(res.ready.local, undefined);
     assert.equal(res.tools[0].installable, true);
     assert.ok(res.note.includes('never download or install'));
     assert.equal(appM.ctl.calls[appM.ctl.calls.length - 1].cmd, 'status');
@@ -1314,18 +1170,19 @@ async function checkAsync(name, fn) {
 
     // no workspace context -> a clear error
     appM.ctl.dir = '';
-    await assert.rejects(() => tool('workspace_security_scan').call({ scope: 'local' }, { sessionId: 'ses-unknown' }), /No workspace folder/);
+    await assert.rejects(() => tool('workspace_security_scan').call({}, { sessionId: 'ses-unknown' }), /No workspace folder/);
     await assert.rejects(() => tool('workspace_security_findings').call({}, {}), /No workspace folder/);
     appM.ctl.dir = 'agent-root';
 
-    // scan (local): workspace comes from the session; timeout 360; returns posture, suggestions, top findings
+    // scan: workspace comes from the session; timeout 360; returns posture, suggestions, top findings
     ready.push('foxguard', 'gitleaks');
-    const scanPromise = tool('workspace_security_scan').call({ scope: 'local' }, { targetSessionId: 'ses-1' });
+    const scanPromise = tool('workspace_security_scan').call({}, { targetSessionId: 'ses-1' });
     let pending = await waitScan();
     assert.equal(pending.req.timeout, 360);
-    assert.deepEqual(Array.from(pending.req.args.slice(1)), ['scan', '--workspace', 'agent-root', '--scope', 'local', '--data-dir', '/data/ws-security']);
+    assert.deepEqual(Array.from(pending.req.args.slice(1)), ['scan', '--workspace', 'agent-root', '--data-dir', '/data/ws-security']);
+    assert.equal(pending.req.args.includes('--scope'), false, 'no scope flag is ever passed');
     pending.resolve({ ok: true, code: 0, stdout: JSON.stringify(buildScan({
-      id: 'agent-local', workspace: 'agent-root', scope: 'local',
+      id: 'agent-local', workspace: 'agent-root',
       findings: [
         mkFinding(0, 'secret', 'critical', { override: { path: 'src/auth.py', line: 4, column: 1 } }),
         mkFinding(1, 'sast', 'high', { override: { path: 'src/app.js', line: 12, column: 3 } }),
@@ -1334,12 +1191,12 @@ async function checkAsync(name, fn) {
     let scanRes = await scanPromise;
     assert.equal(scanRes.ok, true);
     assert.equal(scanRes.workspace, 'agent-root');
-    assert.equal(scanRes.scope, 'local');
+    assert.equal(scanRes.scope, undefined);
+    assert.equal(scanRes.notChecked, undefined);
     assert.equal(scanRes.posture.complete, true);
     assert.equal(scanRes.posture.score, 63);
     assert.equal(scanRes.posture.grade, 'D');
     assert.equal(scanRes.summary.total, 2);
-    assert.deepEqual(Array.from(scanRes.notChecked), ['dependency']);
     assert.equal(scanRes.tools.length, 2);
     assert.equal(scanRes.suggestionCount, 2);
     assert.equal(scanRes.suggestions.length, 2);
@@ -1367,7 +1224,7 @@ async function checkAsync(name, fn) {
     assert.equal(findRes.findings[0].evidence, 'exec(request.query.cmd) #1');
     assert.equal(findRes.findings[0].cwe[0], 'CWE-78');
     assert.equal(findRes.findings[0].confidence, 0.91);
-    assert.deepEqual(Array.from(findRes.notChecked), ['dependency']);
+    assert.equal(findRes.notChecked, undefined);
     assert.equal(scans.length, 0, 'cached scan is reused without running another scan');
 
     // secrets: detail projection never carries secret material
@@ -1389,36 +1246,34 @@ async function checkAsync(name, fn) {
     await assert.rejects(() => tool('workspace_security_findings').call({ category: 'nope' }, { sessionId: 'ses-1' }), /Invalid category/);
     await assert.rejects(() => tool('workspace_security_findings').call({ severity: 'severe' }, { sessionId: 'ses-1' }), /Invalid severity/);
     await assert.rejects(() => tool('workspace_security_findings').call({ limit: 0 }, { sessionId: 'ses-1' }), /Invalid limit/);
-    await assert.rejects(() => tool('workspace_security_scan').call({ scope: 'everything' }, { sessionId: 'ses-1' }), /Invalid scope/);
+    await assert.rejects(() => tool('workspace_security_findings').call({ category: 'dependency' }, { sessionId: 'ses-1' }), /Invalid category/);
 
-    // asking for a different scope runs a fresh scan and updates the cache
+    // refresh runs a fresh scan and updates the cache
     const dupFindings = [
       mkFinding(10, 'sast', 'medium', { override: { ruleId: 'js/xss', remediation: 'Escape output', title: 'XSS sink', path: 'src/a.js', line: 3 } }),
       mkFinding(11, 'sast', 'high', { override: { ruleId: 'js/xss', remediation: 'Escape output', title: 'XSS sink', path: 'src/b.js', line: 9 } }),
       mkFinding(12, 'secret', 'critical', { override: { ruleId: 'generic-api-key', path: 'src/c.py', line: 2 } }),
       mkFinding(13, 'secret', 'critical', { override: { ruleId: 'generic-api-key', path: 'src/d.py', line: 5 } }),
-      mkFinding(14, 'dependency', 'high', { pkgName: 'minimist', pkgVersion: '0.0.8', fixed: '0.2.4', override: { ruleId: 'GHSA-1' } }),
-      mkFinding(15, 'dependency', 'high', { pkgName: 'minimist', pkgVersion: '0.0.8', fixed: '0.2.4', override: { ruleId: 'GHSA-2' } }),
     ];
-    const fullScan = buildScan({ id: 'agent-full', workspace: 'agent-root', scope: 'full', findings: dupFindings });
-    const fullPromise = tool('workspace_security_findings').call({ scope: 'full' }, { sessionId: 'ses-1' });
+    const fullScan = buildScan({ id: 'agent-full', workspace: 'agent-root', findings: dupFindings });
+    const fullPromise = tool('workspace_security_findings').call({ refresh: true }, { sessionId: 'ses-1' });
     pending = await waitScan();
-    assert.equal(pending.req.timeout, 600);
-    assert.deepEqual(Array.from(pending.req.args.slice(1, 6)), ['scan', '--workspace', 'agent-root', '--scope', 'full']);
+    assert.equal(pending.req.timeout, 360);
+    assert.deepEqual(Array.from(pending.req.args.slice(1)), ['scan', '--workspace', 'agent-root', '--data-dir', '/data/ws-security']);
     pending.resolve({ ok: true, code: 0, stdout: JSON.stringify(fullScan) });
     findRes = await fullPromise;
     assert.equal(findRes.fromCache, false);
-    assert.equal(findRes.scope, 'full');
+    assert.equal(findRes.scope, undefined);
     assert.equal(findRes.notChecked, undefined);
-    assert.equal(findRes.matched, 6);
+    assert.equal(findRes.matched, 4);
 
-    // suggestions: grouped by rule / package, sorted by severity, reused from cache
+    // suggestions: grouped by rule, sorted by severity, reused from cache
     let sugRes = await tool('workspace_security_suggestions').call({}, { sessionId: 'ses-1' });
     assert.equal(sugRes.ok, true);
     assert.equal(sugRes.fromCache, true);
-    assert.equal(sugRes.scope, 'full');
-    assert.equal(sugRes.total, 3);
-    assert.equal(sugRes.returned, 3);
+    assert.equal(sugRes.scope, undefined);
+    assert.equal(sugRes.total, 2);
+    assert.equal(sugRes.returned, 2);
     assert.equal(sugRes.incomplete, false);
     assert.ok(sugRes.note.includes('Report-only'));
     assert.equal(sugRes.suggestions[0].category, 'secret');
@@ -1433,32 +1288,28 @@ async function checkAsync(name, fn) {
     assert.equal(sugRes.suggestions[1].action, 'Escape output');
     assert.deepEqual(Array.from(sugRes.suggestions[1].locations), ['src/a.js:3', 'src/b.js:9']);
     assert.deepEqual(Array.from(sugRes.suggestions[1].findingIds), ['f10', 'f11']);
-    assert.equal(sugRes.suggestions[2].category, 'dependency');
-    assert.equal(sugRes.suggestions[2].package, 'minimist');
-    assert.equal(sugRes.suggestions[2].version, '0.0.8');
-    assert.equal(sugRes.suggestions[2].fixedVersion, '0.2.4');
-    assert.equal(sugRes.suggestions[2].count, 2);
-    assert.deepEqual(Array.from(sugRes.suggestions[2].advisories), ['GHSA-1', 'GHSA-2']);
-    assert.ok(sugRes.suggestions[2].title.includes('Upgrade minimist 0.0.8 to 0.2.4 or later'));
+    assert.equal(sugRes.suggestions.some(s => s.category === 'dependency' || s.advisories), false, 'no dependency suggestions');
+    assert.equal(JSON.stringify(sugRes).includes('GHSA'), false);
     assert.equal(scans.length, 0);
 
-    // suggestion limit and refresh (refresh keeps the cached scan's full scope)
+    // suggestion limit and refresh (refresh runs a fresh scan of the same scanners)
     sugRes = await tool('workspace_security_suggestions').call({ limit: 1 }, { sessionId: 'ses-1' });
     assert.equal(sugRes.returned, 1);
-    assert.equal(sugRes.more, 2);
+    assert.equal(sugRes.more, 1);
     const refreshPromise = tool('workspace_security_suggestions').call({ limit: 1, refresh: true }, { sessionId: 'ses-1' });
     pending = await waitScan();
-    assert.equal(pending.req.args[pending.req.args.indexOf('--scope') + 1], 'full');
+    assert.equal(pending.req.timeout, 360);
+    assert.deepEqual(Array.from(pending.req.args.slice(1)), ['scan', '--workspace', 'agent-root', '--data-dir', '/data/ws-security']);
     pending.resolve({ ok: true, code: 0, stdout: JSON.stringify(fullScan) });
     sugRes = await refreshPromise;
     assert.equal(sugRes.fromCache, false);
-    assert.equal(sugRes.more, 2);
+    assert.equal(sugRes.more, 1);
 
     // a partial scan from the helper is surfaced as partial, with score withheld
-    const partialPromise = tool('workspace_security_scan').call({ scope: 'full' }, { sessionId: 'ses-1' });
+    const partialPromise = tool('workspace_security_scan').call({}, { sessionId: 'ses-1' });
     pending = await waitScan();
     pending.resolve({ ok: true, code: 0, stdout: JSON.stringify(buildScan({
-      id: 'agent-partial', workspace: 'agent-root', scope: 'full', incomplete: true, gitleaksMissing: true,
+      id: 'agent-partial', workspace: 'agent-root', incomplete: true, gitleaksMissing: true,
       findings: [mkFinding(1, 'sast', 'high')],
     })) });
     scanRes = await partialPromise;
@@ -1470,7 +1321,7 @@ async function checkAsync(name, fn) {
     assert.equal(scanRes.topFindings[0].id, 'f1');
 
     // helper errors reject with a readable message
-    const failPromise = tool('workspace_security_scan').call({ scope: 'local' }, { sessionId: 'ses-1' });
+    const failPromise = tool('workspace_security_scan').call({}, { sessionId: 'ses-1' });
     pending = await waitScan();
     pending.resolve({ ok: true, code: 0, stdout: JSON.stringify({ ok: false, code: 'invalid_workspace', error: 'Workspace folder does not exist.' }) });
     await assert.rejects(() => failPromise, /Workspace folder does not exist\./);
@@ -1496,15 +1347,15 @@ async function checkAsync(name, fn) {
     assert.ok(textOf(mnodes).includes('How a scan works'));
 
     // an agent scan for the workspace shown in the panel updates the panel
-    const cleanPromise = tool('workspace_security_scan').call({ scope: 'full' }, { sessionId: 'ses-1' });
+    const cleanPromise = tool('workspace_security_scan').call({}, { sessionId: 'ses-1' });
     pending = await waitScan();
-    pending.resolve({ ok: true, code: 0, stdout: JSON.stringify(buildScan({ id: 'agent-clean', workspace: 'agent-root', scope: 'full', findings: [] })) });
+    pending.resolve({ ok: true, code: 0, stdout: JSON.stringify(buildScan({ id: 'agent-clean', workspace: 'agent-root', findings: [] })) });
     scanRes = await cleanPromise;
     assert.equal(scanRes.posture.score, 100);
     mnodes = appM.nodes();
     assert.equal(byKey(mnodes, 'posture-score').props.text, '100');
     assert.ok(byKey(mnodes, 'clean-state'));
-    assert.deepEqual(Array.from(byKey(mnodes, 'security-tabs').props.items, x => x.label), ['Overview · 0', 'Code (0)', 'Secrets (0)', 'Deps (0)', 'Suggestions (0)', 'Tools (1 to install)']);
+    assert.deepEqual(Array.from(byKey(mnodes, 'security-tabs').props.items, x => x.label), ['Overview · 0', 'Code (0)', 'Secrets (0)', 'Suggestions (0)', 'Tools']);
     assert.equal(mnodes.some(x => x.props && typeof x.props.key === 'string' && x.props.key.startsWith('chip-')), false, 'Overview never shows tool chips');
     assert.equal(scans.length, 0);
     assert.equal(appM.ctl.calls.every(c => c.cmd !== 'install'), true, 'MCP tools never install or download anything');
@@ -1566,8 +1417,8 @@ async function checkAsync(name, fn) {
     await app4.settle();
     const n4 = app4.nodes();
     assert.equal(app4.ctl.writes.length, 2, 'stable name tried first, then a fresh name');
-    assert.equal(app4.ctl.writes[0].name, 'workspace-security-helper-0.1.0/scripts/workspace-security.mjs');
-    assert.match(app4.ctl.writes[1].name, /^workspace-security-helper-0\.1\.0\/scripts\/workspace-security-[a-z0-9]+-[a-z0-9]+\.mjs$/);
+    assert.equal(app4.ctl.writes[0].name, 'workspace-security-helper-0.2.0/scripts/workspace-security.mjs');
+    assert.match(app4.ctl.writes[1].name, /^workspace-security-helper-0\.2\.0\/scripts\/workspace-security-[a-z0-9]+-[a-z0-9]+\.mjs$/);
     assert.equal(app4.ctl.writes[1].opts.temp, true);
     const n4HelperCalls = app4.ctl.calls.filter(c => c.args[0] !== '-e');
     assert.equal(n4HelperCalls.length, 1, 'status runs through the fresh helper path');
@@ -1595,10 +1446,10 @@ async function checkAsync(name, fn) {
     const n4b = app4b.nodes();
     assert.equal(app4b.ctl.calls.length, 2, 'node wrote the helper, then ran status through it');
     assert.equal(app4b.ctl.calls[0].args[0], '-e');
-    assert.equal(app4b.ctl.calls[0].args[2], '/tmp/ws/workspace-security-helper-0.1.0/scripts/workspace-security.mjs');
+    assert.equal(app4b.ctl.calls[0].args[2], '/tmp/ws/workspace-security-helper-0.2.0/scripts/workspace-security.mjs');
     assert.equal(app4b.ctl.calls[0].timeout, 30);
     assert.equal(app4b.ctl.calls[1].cmd, 'status');
-    assert.equal(app4b.ctl.calls[1].args[0], '/tmp/ws/workspace-security-helper-0.1.0/scripts/workspace-security.mjs');
+    assert.equal(app4b.ctl.calls[1].args[0], '/tmp/ws/workspace-security-helper-0.2.0/scripts/workspace-security.mjs');
     assert.ok(textOf(n4b).includes('How a scan works'));
     assert.equal(textOf(n4b).includes('Could not prepare'), false);
     assert.ok(badgeTexts(n4b).includes('No scan yet'));

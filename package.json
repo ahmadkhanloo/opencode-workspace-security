@@ -1,7 +1,7 @@
 {
   "name": "opencode-workspace-security",
-  "version": "0.1.0",
-  "description": "Scan this workspace for code issues, exposed secrets and dependency advisories with pinned, verified scanners. Report-only.",
+  "version": "0.2.0",
+  "description": "Scan this workspace for code issues and exposed secrets with two pinned, verified offline scanners. Report-only.",
   "license": "MIT",
   "repository": {
     "type": "git",
