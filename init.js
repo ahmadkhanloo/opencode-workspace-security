@@ -539,15 +539,6 @@ module.exports = plugin.defineWindow((ctx) => {
     return String(iso).replace("T", " ").slice(0, 19) + " UTC";
   }
 
-  function toolStateText(t) {
-    if (t.status === "ready") return t.pinned ? "ready" : "v" + (t.installedVersion || "?") + " on PATH";
-    if (t.status === "missing") return "not installed";
-    if (t.status === "incompatible") return "unsupported version";
-    if (t.status === "unsupported") return "no pinned build";
-    if (t.status === "error") return "needs reinstall";
-    return t.status || "unknown";
-  }
-
   function statusLabel(t) {
     if (t.status === "ready") return t.pinned ? "Ready · pinned" : "Ready · system";
     if (t.status === "missing") return "Not installed";
@@ -718,13 +709,6 @@ module.exports = plugin.defineWindow((ctx) => {
       ui.text(label, { size: 10, weight: "semibold", color: "text-weaker", w: 64, shrink: false }),
       ui.text(String(value), options),
     ]);
-  }
-
-  function toolChips(tools) {
-    if (!tools || !tools.length) return null;
-    return ui.row({ w: "full", wrap: true, gap: 6, align: "center" }, tools.map(t =>
-      badge(t.name + " · " + toolStateText(t), toolTone(t), { key: "chip-" + t.id })
-    ));
   }
 
   // ---------- header ----------
@@ -1131,7 +1115,6 @@ module.exports = plugin.defineWindow((ctx) => {
     if (f.evidenceNote) rows.push(txt(f.evidenceNote, { size: 11, color: "text-weak" }));
     if (f.evidence) rows.push(kv("Snippet", f.evidence, { mono: true }));
     for (const c of Array.isArray(f.context) ? f.context : []) rows.push(kv(c.label || "Context", c.text || ""));
-    if (f.details && f.details !== f.message) rows.push(txt(f.details, { size: 11, color: "text-weak", selectable: true }));
     if (f.remediation) rows.push(kv("Fix", f.remediation));
     if (Array.isArray(f.cwe) && f.cwe.length) rows.push(kv("CWE", f.cwe.join(", "), { mono: true }));
     if (Number.isFinite(f.confidence)) rows.push(kv("Confidence", Math.round(f.confidence * 100) + "%"));
@@ -1717,7 +1700,6 @@ module.exports = plugin.defineWindow((ctx) => {
       if (Array.isArray(f.context) && f.context.length) {
         out.context = f.context.map(c => ({ label: String((c && c.label) || ""), text: String((c && c.text) || "") }));
       }
-      if (f.details && f.details !== f.message) out.details = String(f.details);
       if (Array.isArray(f.cwe) && f.cwe.length) out.cwe = f.cwe.map(String);
       if (Number.isFinite(f.confidence)) out.confidence = f.confidence;
       if (Array.isArray(f.tags) && f.tags.length) out.tags = f.tags.map(String);
