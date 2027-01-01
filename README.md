@@ -9,6 +9,39 @@ Report-only security posture for the current workspace. The plugin wraps two pin
 
 Scanners are downloaded from GitHub only after an explicit confirmation, verified against a built-in SHA-256, and stored in the plugin data folder. Nothing is scanned or installed when the panel opens, and nothing inside the workspace is ever modified or created.
 
+## Install
+
+Requires OpenCode Desktop V2 with GUI plugin contract 1.22 or later, and Node.js 22 or later.
+
+```sh
+opencode plugin add github:ahmadkhanloo/opencode-workspace-security#v0.2.0
+```
+
+In **Settings > Extensions > Plugins**, review the requested process permission and enable the plugin. Open **Workspace Security** with `/security`.
+
+## OpenCode plugin configuration
+
+As an alternative to the CLI, add this entry to the `plugins` array in
+`~/.config/opencode/opencode.json`. Keep your other entries and use only one
+installation method for this plugin.
+
+```json
+{
+  "plugins": ["github:ahmadkhanloo/opencode-workspace-security#v0.2.0"]
+}
+```
+
+Restart OpenCode Desktop, then review and enable the plugin in **Settings > Extensions > Plugins**.
+
+## Native OpenCode Desktop integration
+
+This is a GUI plugin for **OpenCode Desktop V2 only**. The [package export](./package.json)
+`./gui-experimental` points to [plugin.toml](./plugin.toml), which declares
+`workspace-security` and GUI contract `1.22`. The [Desktop entry point](./init.js)
+uses `plugin.defineWindow` from `@opencode/plugin` and registers its panel with `ctx.AddPanel`.
+
+The window registers `/security` with `ctx.AddCommand` and a `session.header` indicator with `ctx.AddSlot`. Run `/security` or open the panel from the session side panel's `+` menu to see **Workspace Security**.
+
 ## Use
 
 - Type `/security` in the composer, open **Workspace Security** from the session side panel's `+` menu, or click the session-header indicator once a scan exists for that workspace.
@@ -109,7 +142,7 @@ Plugin-side process timeouts: status 45 s, install 420 s (per scanner), scan 360
 - Scan results live in memory for the current window, are cleared on workspace change or reload, and are never written to disk. Only installed scanners, temp files during a scan (removed afterwards) and install manifests live in the plugin data folder.
 - Downloads happen only from the pinned GitHub release URLs listed above, and only after the inline confirmation.
 
-## Not in v1
+## Not included
 
 Auto-fix or patch suggestions applied for you, baseline/suppression workflow, git history secret scan, SBOM export, scanning of OpenCode agent configuration, red-team/MCP prompt tooling, background or scheduled scans, and automatic installs during a scan.
 
@@ -118,7 +151,7 @@ Auto-fix or patch suggestions applied for you, baseline/suppression workflow, gi
 `scripts/workspace-security.mjs` exposes the same logic for terminals and tests and prints one JSON line per run:
 
 ```powershell
-$ws = "$env:USERPROFILE\.config\opencode\scripts\workspace-security.mjs"
+$ws = ".\scripts\workspace-security.mjs"
 node $ws status  --data-dir "D:\path\to\data"
 node $ws install --tool gitleaks --data-dir "D:\path\to\data"
 node $ws scan    --workspace "D:\path\to\project" --data-dir "D:\path\to\data"
@@ -130,17 +163,16 @@ Without `--data-dir` the helper uses `%WORKSPACE_SECURITY_DATA_DIR%` or `~/.open
 
 - `plugin.toml` — manifest (`contract = "1.22"`, capability `process`)
 - `init.js` — panel (Overview, Code, Secrets, Suggestions, Tools), `/security` command, session-header indicator, state handling, UI, agent MCP tools
-- `helper-source.js` — generated bundle of `scripts/workspace-security.mjs` (do not edit by hand; run `node sync-helpers.cjs`)
+- `helper-source.js` — generated bundle of `scripts/workspace-security.mjs` (do not edit by hand)
 - `helper-packed.js` — generated gzip+base64 copy of the helper used for the direct Node write fallback
 - `icons/security.svg` — panel/tab icon
-- `../../scripts/workspace-security.mjs` — pinned tool lock, status, install, parsers, posture, scan
-- `../../tests/workspace-security.cjs` — helper and panel tests
-- `../../tests/fixtures/workspace-security/` — upstream report fixtures with provenance
+- `scripts/workspace-security.mjs` — pinned tool lock, status, install, parsers, posture, scan
+- `tests/workspace-security.cjs` — helper and panel tests
+- `tests/fixtures/workspace-security/` — upstream report fixtures with provenance
 
 ## Tests
 
 ```powershell
-node sync-helpers.cjs --check
 node tests/workspace-security.cjs
 ```
 
