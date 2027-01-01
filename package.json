@@ -1,0 +1,29 @@
+{
+  "name": "opencode-workspace-security",
+  "version": "0.1.0",
+  "description": "Scan this workspace for code issues, exposed secrets and dependency advisories with pinned, verified scanners. Report-only.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ahmadkhanloo/opencode-workspace-security.git"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-desktop"
+  ],
+  "exports": {
+    "./gui-experimental": "./plugin.toml"
+  },
+  "files": [
+    "init.js",
+    "plugin.toml",
+    "icons",
+    "scripts",
+    "helper-source.js",
+    "helper-packed.js"
+  ],
+  "engines": {
+    "node": ">=22"
+  }
+}

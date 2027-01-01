@@ -1,0 +1,8 @@
+#:schema ../plugin.schema.json
+id = "workspace-security"
+name = "Workspace Security"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.js"
+description = "Scan this workspace for code issues, exposed secrets and dependency advisories with pinned, verified scanners. Report-only."
+capabilities = ["process"]
